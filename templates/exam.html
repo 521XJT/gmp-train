@@ -1,0 +1,275 @@
+{% extends "base.html" %}
+{% block title %}考核{% endblock %}
+{% block crumb %}考核{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>在线考核</h1>
+    <div class="sub">组卷 → 手机答题 → 自动判分 → 错题直接指回条款原文。答案只从条款里来。</div>
+  </div>
+  <span class="tag">判断题 2 分 / 单选 2 分 / 多选 3 分（漏选 1.5）</span>
+</div>
+
+<div id="panel-build">
+  <div class="card trainer-only">
+    <div class="card-title"><h2>组卷</h2><span class="muted">只从「已确认」题目里选；不够会明确告诉你缺几道</span></div>
+    <div class="field-row">
+      <div><label class="field">判断题</label><input class="input" id="c-judge" type="number" value="6" min="0"></div>
+      <div><label class="field">单选题</label><input class="input" id="c-single" type="number" value="3" min="0"></div>
+      <div><label class="field">多选题</label><input class="input" id="c-multi" type="number" value="2" min="0"></div>
+      <div><label class="field">及格线</label><input class="input" id="c-pass" type="number" value="80" min="1" max="100"></div>
+    </div>
+    <div class="field-row" style="margin-top:12px">
+      <div style="grid-column:span 3"><label class="field">文件范围</label><div id="doc-checks" class="chips"></div></div>
+      <div><label class="field">时长（分钟）</label><input class="input" id="c-duration" type="number" value="20" min="1"></div>
+    </div>
+    <div class="row" style="margin-top:14px">
+      <button class="btn" id="btn-build">生成试卷</button>
+      <span id="build-state" class="muted" style="font-size:12px"></span>
+    </div>
+  </div>
+  <div class="card hidden" id="build-result"></div>
+</div>
+
+<div id="panel-take" class="hidden">
+  <div class="card">
+    <div class="spread">
+      <div><h2 id="take-title" style="margin:0">正在答题</h2><div id="take-user" class="muted" style="font-size:12px"></div></div>
+      <div class="row" style="align-items:center;gap:8px">
+        <span id="focus-guard" class="tag ok" title="切屏仅提醒，不改变判分">切屏 0 次</span>
+        <div class="timer" id="timer">--:--</div>
+      </div>
+    </div>
+  </div>
+  <div class="grid-2 exam-layout">
+    <div class="card" id="q-area" style="margin-top:16px"></div>
+    <div class="card" style="margin-top:16px;position:sticky;top:74px">
+      <div class="card-title"><h3 style="margin:0">答题卡</h3><span class="muted" id="answered-count" style="font-size:12px"></span></div>
+      <div class="answer-card" id="answer-card"></div>
+      <button class="btn" id="btn-submit" style="width:100%;margin-top:14px">交卷</button>
+      <div class="muted" style="font-size:12px;margin-top:8px">交卷前会二次确认；超时未答按错处理。</div>
+    </div>
+  </div>
+</div>
+
+<div id="panel-result" class="hidden">
+  <div class="card" id="result-box"></div>
+  <div class="card">
+    <div class="card-title"><h2>错题与依据</h2><span class="muted">每条都带「你选了什么 / 正确是什么 / 第几条 + 原文」</span></div>
+    <div id="wrong-box"></div>
+  </div>
+  <div class="row" style="margin-top:14px"><button class="btn btn-ghost" id="btn-again">再考一次</button><a class="btn btn-plain" href="{{ prefix }}/records">去看台账</a></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const $ = s => document.querySelector(s);
+  let docs = [], exam = null, attempt = null, questions = [], answers = {}, timerId = null, timeLeft = 0, focusLoss = 0, guardOn = false, lastBump = 0;
+
+  function show(panel) {
+    ["#panel-build", "#panel-take", "#panel-result"].forEach(p => $(p).classList.add("hidden"));
+    $(panel).classList.remove("hidden");
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+
+  async function init() {
+    const [d, u] = await Promise.all([App.api("/api/docs"), App.api("/api/users")]);
+    docs = d.items || [];
+    const users = u.items || [];
+    const selectedUser = App.currentUserId() || (users[0] && users[0].id);
+    if (selectedUser) App.setCurrentUserId(selectedUser);
+    const wanted = App.qs("doc_id");
+    const defaultDoc = wanted
+      ? docs.find(d => String(d.id) === wanted)
+      : (docs.find(d => d.code === "SOP-QA-012" && (d.question_count || 0) > 0)
+         || docs.find(d => (d.question_count || 0) > 0) || docs[0]);
+    $("#doc-checks").innerHTML = docs.map(doc => `
+      <label class="chip" style="display:inline-flex;gap:6px;align-items:center">
+        <input type="checkbox" class="doc-check" value="${doc.id}" ${defaultDoc && defaultDoc.id === doc.id ? "checked" : ""}>
+        ${App.esc(doc.title)} · V${App.esc(doc.version)}
+      </label>`).join("");
+    await loadExams();
+  }
+
+  async function loadExams() {
+    try {
+      const r = await App.api("/api/exams");
+      const list = r.items || [];
+      if (!list.length) return;
+      const box = $("#build-result");
+      box.classList.remove("hidden");
+      box.innerHTML = `<div class="card-title"><h2>最近试卷</h2><span class="muted">选一份直接开始</span></div>
+        ${list.map(e => `<div class="list-item" style="margin-bottom:8px">
+          <div class="spread"><div><div class="t">${App.esc(e.title)}</div>
+            <div class="m">${e.total} 题 · ${e.attempts} 人已交卷 · 及格 ${e.spec.pass_score || 80} 分 · ${e.spec.duration_min || 20} 分钟</div></div>
+            <button class="btn btn-sm" data-start="${e.id}">开始答题</button></div></div>`).join("")}`;
+      box.querySelectorAll("[data-start]").forEach(b => b.addEventListener("click", () => startExam(Number(b.dataset.start))));
+    } catch (e) { /* 空库时忽略 */ }
+  }
+
+  async function build() {
+    const ids = [...document.querySelectorAll(".doc-check:checked")].map(x => Number(x.value));
+    if (!ids.length) return App.toast("请至少选择一个文件", "warn");
+    const spec = {
+      doc_ids: ids,
+      counts: { judge: Number($("#c-judge").value), single: Number($("#c-single").value), multi: Number($("#c-multi").value) },
+      pass_score: Number($("#c-pass").value), duration_min: Number($("#c-duration").value),
+      difficulty_mix: { easy: 0.3, mid: 0.5, hard: 0.2 }
+    };
+    $("#btn-build").disabled = true; $("#build-state").textContent = "正在按条款覆盖优先组卷…";
+    try {
+      const r = await App.api("/api/exam", { method: "POST", body: spec });
+      $("#build-state").textContent = `已生成：${r.total} 题，覆盖 ${r.covered_clauses} 个条款`;
+      const box = $("#build-result");
+      box.classList.remove("hidden");
+      box.innerHTML = `<div class="spread"><div><h3 style="margin:0">${App.esc(r.title)}</h3>
+        <div class="muted" style="font-size:12px">${r.total} 题 · 覆盖 ${r.covered_clauses} 条 · 满分 ${r.score_sum} · 及格 ${spec.pass_score}</div></div>
+        <button class="btn" id="btn-start-new">开始答题</button></div>`;
+      $("#btn-start-new").addEventListener("click", () => startExam(r.exam_id));
+      exam = r;
+    } catch (e) {
+      $("#build-state").textContent = "";
+      App.toast(e.message, "err");
+      const box = $("#build-result");
+      box.classList.remove("hidden");
+      box.innerHTML = `<div class="quote danger">组卷失败：${App.esc(e.message)}</div>`;
+    }
+    $("#btn-build").disabled = false;
+  }
+
+  async function startExam(examId) {
+    const uid = Number(App.currentUserId() || 0);
+    if (!uid) return App.toast("请先在左侧选择演示用户", "warn");
+    try {
+      attempt = await App.api(`/api/exam/${examId}/start`, { method: "POST", body: { user_id: uid } });
+      questions = attempt.questions || [];
+      answers = {};
+      focusLoss = 0; guardOn = true; renderGuard();
+      $("#take-title").textContent = attempt.title;
+      $("#take-user").textContent = `${attempt.user.name} · ${attempt.user.post || attempt.user.role} · 截止 ${attempt.deadline.replace("T", " ")}`;
+      renderQuestions();
+      const end = new Date(attempt.deadline).getTime();
+      timeLeft = Math.max(0, Math.floor((end - Date.now()) / 1000));
+      clearInterval(timerId);
+      tick();
+      timerId = setInterval(tick, 1000);
+      show("#panel-take");
+    } catch (e) { App.toast(e.message, "err"); }
+  }
+
+  function renderQuestions() {
+    $("#q-area").innerHTML = questions.map((q, i) => {
+      const opts = q.options || [];
+      return `<div class="qblock" id="q-${q.id}">
+        <div class="qt">${i + 1}. <span class="tag">${App.labelType(q.qtype)}</span> ${App.esc(q.stem)}</div>
+        <div class="opts" data-q="${q.id}" data-type="${q.qtype}">
+          ${opts.map((o, idx) => `<label class="opt" data-idx="${idx}">
+            <input type="${q.qtype === "multi" ? "checkbox" : "radio"}" name="q-${q.id}" value="${idx}">
+            <span>${App.esc(o)}</span></label>`).join("")}
+        </div>
+        <div class="muted" style="font-size:11px;margin-top:5px">依据：${App.esc(q.clause_no)}</div>
+      </div>`;
+    }).join("");
+    $("#q-area").querySelectorAll(".opt input").forEach(inp => {
+      inp.addEventListener("change", () => {
+        const wrap = inp.closest(".opts");
+        const qid = wrap.dataset.q, type = wrap.dataset.type;
+        const chosen = [...wrap.querySelectorAll("input:checked")].map(x => Number(x.value));
+        answers[qid] = type === "multi" ? chosen : chosen[0];
+        wrap.querySelectorAll(".opt").forEach(l => l.classList.toggle("sel", l.querySelector("input").checked));
+        renderCard();
+      });
+    });
+    renderCard();
+  }
+
+  function renderCard() {
+    const total = questions.length;
+    const done = Object.values(answers).filter(v => v !== undefined && v !== null && (!Array.isArray(v) || v.length)).length;
+    $("#answered-count").textContent = `${done}/${total}`;
+    $("#answer-card").innerHTML = questions.map((q, i) => {
+      const v = answers[q.id];
+      const has = v !== undefined && v !== null && (!Array.isArray(v) || v.length);
+      return `<button class="${has ? "done" : ""}" data-jump="${q.id}">${i + 1}</button>`;
+    }).join("");
+    $("#answer-card").querySelectorAll("[data-jump]").forEach(b => b.addEventListener("click", () => {
+      const el = $("#q-" + b.dataset.jump);
+      if (el) el.scrollIntoView({ behavior: "smooth", block: "center" });
+    }));
+  }
+
+  function renderGuard() {
+    const el = $("#focus-guard");
+    if (!el) return;
+    el.textContent = `切屏 ${focusLoss} 次`;
+    el.className = "tag " + (focusLoss > 0 ? "needs_review" : "ok");
+  }
+
+  function bumpFocus() {
+    if (!guardOn) return;
+    const now = Date.now();
+    if (now - lastBump < 1200) return;
+    lastBump = now;
+    focusLoss++;
+    renderGuard();
+  }
+
+  document.addEventListener("visibilitychange", () => { if (document.hidden) bumpFocus(); });
+  window.addEventListener("blur", bumpFocus);
+
+  function tick() {
+    const t = $("#timer");
+    if (timeLeft <= 0) {
+      t.textContent = "00:00"; t.classList.add("hot");
+      clearInterval(timerId);
+      App.toast("时间到，正在自动交卷", "warn");
+      submit(true);
+      return;
+    }
+    const m = String(Math.floor(timeLeft / 60)).padStart(2, "0");
+    const s = String(timeLeft % 60).padStart(2, "0");
+    t.textContent = m + ":" + s;
+    t.classList.toggle("hot", timeLeft <= 300);
+    timeLeft--;
+  }
+
+  async function submit(auto) {
+    if (!auto && !confirm("确认交卷？交卷后不能再改答案。")) return;
+    guardOn = false;
+    clearInterval(timerId);
+    $("#btn-submit").disabled = true;
+    try {
+      const r = await App.api(`/api/attempts/${attempt.attempt_id}/submit`, { method: "POST", body: { answers } });
+      renderResult(r);
+      show("#panel-result");
+    } catch (e) { App.toast(e.message, "err"); $("#btn-submit").disabled = false; }
+  }
+
+  function renderResult(r) {
+    $("#result-box").innerHTML = `<div class="grid-2" style="align-items:center">
+      <div><div class="score-ring" style="--p:${r.score}"><div class="num">${r.score}<small>分</small></div></div></div>
+      <div>
+        <h2>${r.passed ? "已通过" : "未通过"} <span class="tag ${r.passed ? "ok" : "needs_review"}">及格线 ${r.pass_score}</span></h2>
+        <div class="muted">答对 ${r.correct_count}/${r.total} 题 · 得分 ${r.earned}/${r.max_score}${r.timeout ? " · <span style='color:#a8403a'>超时交卷</span>" : ""}</div>
+        <div class="row" style="margin-top:10px"><span class="tag">多选漏选按 1.5 分计</span><span class="tag">未答按错</span></div>
+        <div class="muted" style="font-size:12px;margin-top:10px">${r.passed ? "已写入培训台账（含文件版本与签字时间）。" : "未通过不写台账，建议查看错题后重考。"}</div>
+      </div></div>`;
+    const wrong = r.wrong || [];
+    $("#wrong-box").innerHTML = wrong.length ? wrong.map(w => `
+      <div class="quote ${w.partial ? "warn" : "danger"}" style="margin-bottom:9px">
+        <b>${App.esc(w.stem)}</b>
+        <div style="margin-top:6px">你选：${App.esc(Array.isArray(w.your) ? w.your.join("、") : w.your)} ${w.partial ? "（漏选，得一半分）" : ""}</div>
+        <div>正确：${App.esc(Array.isArray(w.answer) ? w.answer.join("、") : w.answer)}</div>
+        <div class="muted" style="font-size:12px;margin-top:6px">依据：${App.esc(w.doc_title)} V${App.esc(w.doc_version)} 第 ${App.esc(w.clause_no)} 条</div>
+        <div class="clause-text" style="font-size:13px;margin-top:5px">${App.esc(w.quote)}</div>
+      </div>`).join("") : '<div class="empty"><b>全对</b>这道卷子没有错题。</div>';
+  }
+
+  $("#btn-build").addEventListener("click", build);
+  $("#btn-submit").addEventListener("click", () => submit(false));
+  $("#btn-again").addEventListener("click", () => { show("#panel-build"); loadExams(); });
+  init();
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,74 @@
+{% extends "base.html" %}
+{% block title %}首页{% endblock %}
+{% block crumb %}首页{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>文件改了，题没改，人没重考 —— 在这里一眼看见</h1>
+    <div class="sub">条款结构化 → 自动出题 → 在线考核 → 薄弱项定位 → 条款级问答 → 版本变更闭环</div>
+  </div>
+  <a class="btn" href="{{ prefix }}/docs">上传 GMP 文件</a>
+</div>
+
+<div class="stats">
+  <div class="stat"><div class="k">文件数</div><div class="v">{{ counts.docs }}</div></div>
+  <div class="stat"><div class="k">条款数</div><div class="v">{{ counts.clauses }}</div></div>
+  <div class="stat"><div class="k">题目数</div><div class="v">{{ counts.questions }}<small>已确认 {{ counts.ok_questions }}</small></div></div>
+  <div class="stat"><div class="k">考核人次 / 通过率</div><div class="v">{{ overview.attempts }}<small>{{ overview.pass_rate }}%</small></div></div>
+</div>
+
+<div class="grid-2">
+  <div class="card">
+    <div class="card-title"><h2>今日待办</h2><span class="tag needs_review">按优先级</span></div>
+    <div class="todo-list">
+      <a class="todo-item" href="{{ prefix }}/bank?status=needs_review">
+        <div><b>待复核题</b><span>文件改版后，旧题不会自动变成对的</span></div>
+        <strong>{{ counts.needs_review }}<small>道</small></strong>
+      </a>
+      <a class="todo-item" href="{{ prefix }}/records">
+        <div><b>受影响员工</b><span>旧版通过、新版未重考</span></div>
+        <strong>{{ affected }}<small>人</small></strong>
+      </a>
+      <a class="todo-item" href="{{ prefix }}/bank?status=draft">
+        <div><b>草稿题</b><span>生成后尚未人工确认</span></div>
+        <strong>{{ counts.draft_questions }}<small>道</small></strong>
+      </a>
+      <a class="todo-item" href="{{ prefix }}/quality">
+        <div><b>质量抽检</b><span>题库分 / 问答回归 / 缺陷</span></div>
+        <strong>→</strong>
+      </a>
+    </div>
+    {% if counts.needs_review == 0 and affected == 0 and counts.draft_questions == 0 %}
+    <div class="empty" style="padding:14px"><b>暂无版本变更</b>上传同一文件的新版本后，这里会列出待复核题与受影响名单。</div>
+    {% endif %}
+    <div class="row" style="margin-top:12px">
+      <a class="btn btn-sm" href="{{ prefix }}/quality">去抽检</a>
+      <a class="btn btn-plain btn-sm" href="{{ prefix }}/exam?doc_id={{ current_doc.id if current_doc else '' }}">生成重考卷</a>
+    </div>
+  </div>
+
+  <div class="card">
+    <div class="card-title"><h2>一页看懂当前状态</h2></div>
+    <table class="table">
+      <tbody>
+        <tr><th style="width:42%">条款覆盖</th><td>{{ counts.clauses }} 条，其中可考条款已生成 {{ counts.questions }} 道题</td></tr>
+        <tr><th>题库状态</th><td>已确认 {{ counts.ok_questions }} / 草稿 {{ counts.draft_questions }} / 待复核 {{ counts.needs_review }}</td></tr>
+        <tr><th>考核</th><td>{{ overview.attempts }} 人次，平均 {{ overview.avg_score }} 分，通过率 {{ overview.pass_rate }}%</td></tr>
+        <tr><th>培训台账</th><td>{{ counts.records }} 条通过记录，支持按岗位 / 班组 / 版本筛选与导出</td></tr>
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title"><h2>五步走完一次闭环</h2><span class="muted">每一步都可点</span></div>
+  <div class="flow">
+    <a href="{{ prefix }}/docs"><b>上传文件</b><span>docx / pdf / txt，自动切条款</span></a>
+    <a href="{{ prefix }}/bank"><b>生成题目</b><span>每题带原文引用与条款号</span></a>
+    <a href="{{ prefix }}/exam"><b>组织考核</b><span>手机扫码答题，错题回指条款</span></a>
+    <a href="{{ prefix }}/records"><b>看台账</b><span>岗位热力图与薄弱条款</span></a>
+    <a href="{{ prefix }}/qa"><b>问问题</b><span>答不出就明说没写</span></a>
+    <a href="{{ prefix }}/search"><b>全局搜索</b><span>跨文件搜条款号与正文</span></a>
+  </div>
+</div>
+{% endblock %}

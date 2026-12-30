@@ -1,0 +1,95 @@
+{% extends "base.html" %}
+{% block title %}知识库问答{% endblock %}
+{% block crumb %}知识库问答{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>知识库问答</h1>
+    <div class="sub">答案只从条款原文抽取；问不到就明说「这份文件里没有写」，并给最接近的条款。</div>
+  </div>
+  <span class="tag">纯本地检索 · 断网可用 · 阈值 0.35</span>
+</div>
+
+<div class="card">
+  <div class="card-title"><h2>问一句</h2><span class="muted">示例问题可直接点</span></div>
+  <div class="chips" id="examples">
+    <span class="chip">偏差发生后多久内要上报 QA</span>
+    <span class="chip">偏差记录保存多久</span>
+    <span class="chip">清场有效期是多久</span>
+    <span class="chip">重大偏差由谁批准关闭</span>
+    <span class="chip">记录类文件至少保存几年</span>
+    <span class="chip">洁净区温湿度具体数值要求是多少</span>
+  </div>
+  <div class="row" style="margin-top:12px">
+    <input class="input" id="question" placeholder="例如：清场检查不合格怎么处理" style="flex:1;min-width:260px">
+    <button class="btn" id="ask-btn">提问</button>
+  </div>
+</div>
+
+<div id="answer-area"></div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const $ = s => document.querySelector(s);
+  const EXAMPLES = [
+    "偏差发生后多久内要上报 QA",
+    "偏差记录保存多久",
+    "清场有效期是多久",
+    "重大偏差由谁批准关闭",
+    "记录类文件至少保存几年",
+    "洁净区温湿度具体数值要求是多少"
+  ];
+
+  $("#examples").querySelectorAll(".chip").forEach((c, i) => c.addEventListener("click", () => {
+    $("#question").value = EXAMPLES[i] || c.textContent;
+    ask();
+  }));
+  $("#question").addEventListener("keydown", e => { if (e.key === "Enter") ask(); });
+  $("#ask-btn").addEventListener("click", ask);
+
+  async function ask() {
+    const q = $("#question").value.trim();
+    if (!q) return App.toast("请输入问题", "warn");
+    $("#ask-btn").disabled = true;
+    $("#answer-area").innerHTML = '<div class="card"><div class="skeleton" style="height:56px"></div><div class="skeleton" style="height:40px;margin-top:10px"></div></div>';
+    try {
+      const r = await App.api("/api/qa", { method: "POST", body: { question: q } });
+      renderAnswer(q, r);
+    } catch (e) {
+      $("#answer-area").innerHTML = `<div class="card"><div class="quote danger">${App.esc(e.message)}</div></div>`;
+    }
+    $("#ask-btn").disabled = false;
+  }
+
+  function renderAnswer(q, r) {
+    const refused = r.refused;
+    const sources = r.sources || [];
+    $("#answer-area").innerHTML = `
+      <div class="card">
+        <div class="card-title"><h2>回答</h2>
+          <span class="tag ${refused ? "needs_review" : "ok"}">${refused ? "拒答 · 原文未写明" : "抽取式回答 · 带条款号"}</span></div>
+        <div class="quote ${refused ? "warn" : ""}">
+          <div style="font-size:15px;line-height:1.8">${App.esc(r.answer)}</div>
+          <div class="muted" style="font-size:12px;margin-top:8px">
+            相关度 ${r.score}${r.fallback ? " · 改写回退原文" : ""} · 问题：${App.esc(q)}
+          </div>
+        </div>
+        <div class="muted" style="font-size:12px;margin-top:10px">${refused ? "拒答不是失败：宁可不答，也不拿常识补。" : "每个肯定回答都必须能点回条款原文与版本。"}</div>
+      </div>
+      <div class="card">
+        <div class="card-title"><h2>相关条款</h2><span class="muted">${sources.length} 条</span></div>
+        ${sources.length ? sources.map((s, i) => `
+          <details style="border-bottom:1px solid #eef2f0;padding:8px 0" ${i === 0 ? "open" : ""}>
+            <summary style="cursor:pointer;font-weight:600">
+              ${App.esc(s.doc_title)} · V${App.esc(s.version)} 第 ${App.esc(s.no)} 条
+              <span class="tag" style="margin-left:6px">相关度 ${s.score}</span>
+              ${i === 0 && !refused ? '<span class="tag ok">引用来源</span>' : ""}
+            </summary>
+            <div class="clause-text" style="margin-top:8px;font-size:13px">${App.esc(s.text)}</div>
+          </details>`).join("") : '<div class="empty">没有可展示的条款</div>'}
+      </div>`;
+  }
+})();
+</script>
+{% endblock %}

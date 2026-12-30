@@ -1,0 +1,212 @@
+{% extends "base.html" %}
+{% block title %}质量抽检{% endblock %}
+{% block crumb %}质量抽检{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>质量抽检</h1>
+    <div class="sub">把「题库好不好、问答靠不靠谱、切分稳不稳」摊开：分层抽样逐题看 quote / 数字 / 选项 / 判断题改动。</div>
+  </div>
+  <div class="row">
+    <select id="q-doc" class="input" style="width:280px"></select>
+    <select id="q-limit" class="input" style="width:110px">
+      <option value="10">抽 10 题</option>
+      <option value="20" selected>抽 20 题</option>
+      <option value="50">抽 50 题</option>
+      <option value="0">全部题目</option>
+    </select>
+    <button class="btn" id="q-refresh">重新抽检</button>
+    <a class="btn btn-plain" id="q-export" href="#">导出 xlsx</a>
+  </div>
+</div>
+
+<div id="q-head" class="card"><div class="skeleton" style="height:54px"></div></div>
+<div class="stats" id="q-stats"></div>
+
+<div class="card">
+  <div class="quality-tabs">
+    <button data-tab="overview" class="active">总览</button>
+    <button data-tab="bank">题库抽检</button>
+    <button data-tab="qa">问答回归</button>
+    <button data-tab="rules">判定规则</button>
+  </div>
+  <div id="q-body"><div class="skeleton" style="height:160px"></div></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const $ = s => document.querySelector(s);
+  let docs = [], data = null, tab = "overview", qIndex = [], currentQ = null;
+  const statusText = { ok: "抽检通过", attention: "需人工看一眼", failed: "不通过" };
+  const statusClass = { ok: "ok", attention: "needs_review", failed: "fail" };
+
+  async function init() {
+    try {
+      const r = await App.api("/api/docs");
+      docs = r.items || [];
+      if (!docs.length) {
+        $("#q-head").innerHTML = '<div class="empty"><b>还没有文件</b>先上传一份 SOP</div>';
+        return;
+      }
+      $("#q-doc").innerHTML = docs.map(d => `<option value="${d.id}">${App.esc(d.title)} · V${App.esc(d.version || "—")}</option>`).join("");
+      const wanted = Number(App.qs("doc_id") || 0);
+      const target = docs.find(d => d.id === wanted) || docs.find(d => d.code === "SOP-QA-012" && d.version === "3.2") || docs.find(d => d.is_current) || docs[0];
+      $("#q-doc").value = target.id;
+      await load();
+    } catch (e) {
+      $("#q-head").innerHTML = `<div class="quote danger">${App.esc(e.message)}</div>`;
+    }
+  }
+
+  async function load() {
+    const docId = Number($("#q-doc").value);
+    const limit = Number($("#q-limit").value);
+    if (!docId) return;
+    $("#q-head").innerHTML = '<div class="skeleton" style="height:54px"></div>';
+    $("#q-body").innerHTML = '<div class="skeleton" style="height:180px"></div>';
+    try {
+      data = await App.api(`/api/quality?doc_id=${docId}&limit=${limit}`);
+      $("#q-export").href = App.url(`/api/quality/export?doc_id=${docId}&limit=${limit}`);
+      renderHead();
+      renderStats();
+      renderTab(tab);
+    } catch (e) {
+      $("#q-head").innerHTML = `<div class="quote danger">${App.esc(e.message)}</div>`;
+    }
+  }
+
+  function renderHead() {
+    const o = data.overview;
+    $("#q-head").innerHTML = `
+      <div class="spread">
+        <div><h2 style="margin:0">${App.esc(data.doc.title)} <span class="tag">V${App.esc(data.doc.version)}</span></h2>
+          <div class="muted" style="font-size:12px;margin-top:4px">${App.esc(data.doc.code)} · 抽检 ${data.sample.length} / ${o.question_count} 题 · 生成 ${App.esc(data.generated_at.replace("T", " "))}</div></div>
+        <span class="tag ${statusClass[o.status]}">${statusText[o.status]}</span>
+      </div>`;
+  }
+
+  function renderStats() {
+    const o = data.overview;
+    const cards = [
+      ["题库分", o.bank_score, "≥85 才发布", o.bank_score >= 85],
+      ["可考覆盖", `${o.coverage.covered || 0}/${o.coverage.eligible || 0}`, "≥60% 满分", true],
+      ["溯源分", `${o.traceability}/30`, "quote 必须原文", o.traceability === 30],
+      ["问答回归", `${o.qa_passed}/${o.qa_total}`, "≥18/20", o.qa_passed >= 18],
+      ["回读失败", o.reverse_failed, "必须为 0", o.reverse_failed === 0],
+      ["抽检缺陷", o.defect_count, "结构性问题", o.defect_count === 0]
+    ];
+    $("#q-stats").innerHTML = cards.map(([k, v, m, good]) => `
+      <div class="stat"><div class="k">${k}</div><div class="v">${v}</div>
+      <div class="muted" style="font-size:11px;margin-top:3px">${m} ${good ? '<span class="tag ok">通过</span>' : '<span class="tag needs_review">检查</span>'}</div></div>`).join("");
+  }
+
+  function renderTab(name) {
+    tab = name;
+    document.querySelectorAll(".quality-tabs button").forEach(b => b.classList.toggle("active", b.dataset.tab === name));
+    if (name === "overview") return renderOverview();
+    if (name === "bank") return renderBank();
+    if (name === "qa") return renderQA();
+    return renderRules();
+  }
+
+  function renderOverview() {
+    const d = data.distribution;
+    const rows = Object.keys(d).map(k => `<tr><th style="width:140px">${({qtype:"题型",template:"模板",difficulty:"难度",status:"状态"})[k] || k}</th><td>${Object.entries(d[k]).map(([a,b]) => `<span class="tag">${App.esc(a)} ${b}</span>`).join("")}</td></tr>`).join("");
+    const uncovered = data.uncovered.length ? data.uncovered.map(x => `<span class="tag needs_review">${App.esc(x.no)} ${App.esc(x.heading).slice(0, 16)}</span>`).join("") : '<span class="tag ok">可考条款全覆盖</span>';
+    const issues = (data.diagnostics.issues || []).map(i => `<div class="issue ${i.severity}"><span class="issue-dot"></span><div><span class="severity">${({error:"错误",warning:"警告",info:"提示"})[i.severity] || i.severity}</span>${App.esc(i.message)}</div></div>`).join("");
+    $("#q-body").innerHTML = `
+      <div class="grid-2" style="grid-template-columns:1fr 1fr">
+        <div><h3>题库分布</h3><table class="table"><tbody>${rows}</tbody></table></div>
+        <div><h3>未覆盖的可考条款</h3><div class="chips">${uncovered}</div>
+          <h3 style="margin-top:18px">切分诊断</h3>
+          <div class="muted" style="font-size:12px;margin-bottom:6px">状态 ${App.esc(data.diagnostics.status)} · 重切 ${data.diagnostics.stats.clauses_reparsed || 0} 条 · 未归入 ${data.diagnostics.stats.excluded || 0} 行</div>
+          ${issues || '<div class="empty" style="padding:12px">未发现异常</div>'}
+        </div>
+      </div>`;
+  }
+
+  function renderBank() {
+    const rows = data.sample;
+    qIndex = rows;
+    $("#q-body").innerHTML = `
+      <div class="row" style="justify-content:space-between;margin-bottom:8px">
+        <span class="muted">按题型/模板分层抽样；检查项全通过才是「通过」</span>
+        <span class="tag">${rows.length} 题</span>
+      </div>
+      <div class="table-wrap" style="max-height:520px"><table class="table">
+        <thead><tr><th style="width:54px">ID</th><th style="width:120px">题型/模板</th><th style="width:90px">条款</th><th>题干</th><th style="width:80px">检查</th><th style="width:80px">结论</th></tr></thead>
+        <tbody>${rows.map((r, i) => `<tr data-i="${i}" style="cursor:pointer">
+          <td>${r.id}</td><td>${App.labelType(r.qtype)}<br><span class="muted" style="font-size:11px">${App.esc(r.template)}</span></td>
+          <td>${App.esc(r.clause_no)}</td><td>${App.esc(r.stem).slice(0, 96)}</td>
+          <td>${8 - r.failed_checks.length}/8</td>
+          <td><span class="tag ${r.verdict === "通过" ? "ok" : "needs_review"}">${r.verdict}</span></td></tr>`).join("")}</tbody>
+      </table></div>
+      <div id="q-detail" class="card" style="box-shadow:none;background:#fbfdfc;margin-top:12px"><div class="empty"><b>点一行看题目与原文</b></div></div>`;
+    $("#q-body").querySelectorAll("tr[data-i]").forEach(tr => tr.addEventListener("click", () => showQ(Number(tr.dataset.i))));
+    if (rows[0]) showQ(0);
+  }
+
+  function showQ(i) {
+    const r = qIndex[i];
+    if (!r) return;
+    const checks = Object.entries(r.checks).map(([k, v]) => `<span class="tag ${v ? "ok" : "needs_review"}">${v ? "?" : "×"} ${({quote_substring:"quote 原文",options_unique:"选项唯一",no_above_all:"无以上都",answer_in_options:"答案在选项",numeric_traceable:"数字可溯源",multi_in_quote:"多选在原文",judge_mutation:"判断题一处改动",offset_reverse:"offset 回读"})[k] || k}</span>`).join("");
+    $("#q-detail").innerHTML = `
+      <div class="spread"><h3 style="margin:0">${r.id} · ${App.labelType(r.qtype)} · ${App.esc(r.template)}</h3>
+        <span class="tag ${r.verdict === "通过" ? "ok" : "needs_review"}">${r.verdict}</span></div>
+      <div class="muted" style="font-size:12px;margin:6px 0 8px">依据：${App.esc(data.doc.title)} V${App.esc(data.doc.version)} 第 ${App.esc(r.clause_no)} 条 · 状态 ${App.esc(r.status)}</div>
+      <div class="quote">${App.esc(r.stem)}</div>
+      <div style="margin-top:8px"><b>选项：</b>${r.options.map((o, j) => `<div>${String.fromCharCode(65 + j)}. ${App.esc(o)}</div>`).join("")}</div>
+      <div style="margin-top:6px"><b>答案：</b><span class="tag ok">${App.esc(r.answer_text)}</span></div>
+      <div style="margin-top:10px"><b>检查项：</b><div class="chips" style="margin-top:5px">${checks}</div></div>
+      <div style="margin-top:10px"><b>quote（原文单句）：</b><div class="quote" style="margin-top:5px">${App.esc(r.quote)}</div></div>
+      <div style="margin-top:10px"><b>条款全文：</b><div class="clause-text" style="max-height:160px;overflow:auto;background:#f7faf9;padding:10px;border-radius:6px">${App.esc(r.clause_text)}</div></div>`;
+  }
+
+  function renderQA() {
+    const q = data.qa;
+    $("#q-body").innerHTML = `
+      <div class="row" style="margin-bottom:8px">
+        <span class="tag ${q.summary.passed >= 18 ? "ok" : "needs_review"}">${q.summary.passed}/${q.summary.total} 通过</span>
+        <span class="tag">拒答 ${q.summary.refused} 条</span>
+        <span class="muted">固定回归集，覆盖时限/审批/数值/记录/拒答</span>
+      </div>
+      <div class="table-wrap" style="max-height:520px"><table class="table">
+        <thead><tr><th style="width:70px">分类</th><th>问题</th><th style="width:110px">期望</th><th style="width:110px">实际</th><th style="width:70px">相关度</th><th style="width:64px">结论</th></tr></thead>
+        <tbody>${q.rows.map((r, i) => `<tr data-qa="${i}" style="cursor:pointer">
+          <td>${App.esc(r.category)}</td><td>${App.esc(r.q)}</td><td>${App.esc(r.expected)}</td>
+          <td>${App.esc(r.actual)}</td><td>${r.score}</td>
+          <td><span class="tag ${r.passed ? "ok" : "needs_review"}">${r.passed ? "通过" : "未通过"}</span></td></tr>`).join("")}</tbody>
+      </table></div>
+      <div id="qa-detail" class="card" style="box-shadow:none;background:#fbfdfc;margin-top:12px"><div class="empty"><b>点一行看完整回答</b></div></div>`;
+    $("#q-body").querySelectorAll("tr[data-qa]").forEach(tr => tr.addEventListener("click", () => {
+      const r = q.rows[Number(tr.dataset.qa)];
+      $("#qa-detail").innerHTML = `<div class="quote ${r.refused ? "warn" : ""}"><b>${App.esc(r.q)}</b><div style="margin-top:6px">${App.esc(r.answer)}</div><div class="muted" style="font-size:12px;margin-top:6px">期望 ${App.esc(r.expected)} · 实际 ${App.esc(r.actual)} · 相关度 ${r.score}</div></div>`;
+    }));
+    if (q.rows[0]) $("#q-body").querySelector("tr[data-qa]").click();
+  }
+
+  function renderRules() {
+    const rules = [
+      ["quote 是原文子串", "去掉空白与全角标点后，quote 必须能在条款 text_norm 中找到；否则直接判缺陷。"],
+      ["数字可溯源", "单选题的答案选项里出现的数字，必须全部能在 quote 中找到。"],
+      ["选项唯一", "同一题选项不能重复，且不允许「以上都/以上都不对」。"],
+      ["答案在选项内", "单选/多选答案下标必须在选项范围内；多选答案不能为空。"],
+      ["多选正确项在原文", "多选每个正确选项的文本，都必须能在 quote 中找到。"],
+      ["判断题只改一处", "judge_false 的 quote 与改动后句子只能有 1 个 replace，否则不出题。"],
+      ["offset 回读", "doc_norm[start_off:end_off] 必须等于 clause.text_norm。"],
+      ["问答回归门槛", "20 条固定问题至少 18 条通过；拒答题必须拒答。"],
+      ["题库发布门槛", "题库分 ≥85；低于 85 不允许发布。"],
+      ["抽检结论", "以上结构性检查全部通过才是「抽检通过」；有缺陷进入「需人工看一眼」。"],
+    ];
+    $("#q-body").innerHTML = `<div class="grid-2" style="grid-template-columns:1fr 1fr">${rules.map(([n, d]) => `<div class="quote" style="margin-bottom:8px"><b>${n}</b><div class="muted" style="font-size:12px;margin-top:4px">${d}</div></div>`).join("")}</div>`;
+  }
+
+  $("#q-doc").addEventListener("change", load);
+  $("#q-limit").addEventListener("change", load);
+  $("#q-refresh").addEventListener("click", load);
+  document.querySelectorAll(".quality-tabs button").forEach(b => b.addEventListener("click", () => renderTab(b.dataset.tab)));
+  init();
+})();
+</script>
+{% endblock %}

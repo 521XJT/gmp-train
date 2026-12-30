@@ -1,0 +1,22 @@
+[
+  {"q": "偏差发生后多久内要上报 QA", "expect_clause_no": "5.4"},
+  {"q": "偏差记录保存多久", "expect_clause_no": "7.1"},
+  {"q": "重大偏差由谁批准关闭", "expect_clause_no": "5.5"},
+  {"q": "偏差分为几个等级", "expect_clause_no": "5.2"},
+  {"q": "清场有效期是多久", "expect_clause_no": "4.6"},
+  {"q": "文件编号规则是什么", "expect_clause_no": "第五条"},
+  {"q": "记录类文件至少保存几年", "expect_clause_no": "第九条"},
+  {"q": "QA 收到偏差报告单后多久完成分级", "expect_clause_no": "5.2"},
+  {"q": "根本原因调查要在多少个工作日内完成", "expect_clause_no": "5.6"},
+  {"q": "偏差处理人员每年要接受多少学时培训", "expect_clause_no": "5.8"},
+  {"q": "清场应当在什么时机进行", "expect_clause_no": "4.1"},
+  {"q": "清场检查不合格怎么处理", "expect_clause_no": "4.4"},
+  {"q": "文件批准后多久完成发放与培训", "expect_clause_no": "第六条"},
+  {"q": "偏差报告单由谁填写", "expect_clause_no": "6.1"},
+  {"q": "同一部门多久内再次发生同类偏差称为重复偏差", "expect_clause_no": "4.7"},
+  {"q": "洁净区温湿度具体数值要求是多少", "expect_refused": true},
+  {"q": "GMP 对洁净区悬浮粒子限值是多少", "expect_refused": true},
+  {"q": "员工每年体检几次", "expect_refused": true},
+  {"q": "设备校准周期是多久", "expect_refused": true},
+  {"q": "产品留样保存几年", "expect_refused": true}
+]

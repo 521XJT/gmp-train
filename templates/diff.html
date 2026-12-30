@@ -1,0 +1,193 @@
+{% extends "base.html" %}
+{% block title %}版本差异{% endblock %}
+{% block crumb %}版本差异与失效题{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>版本差异与失效题</h1>
+    <div class="sub">上传 v3.3 后：哪几条改了、哪几道题要复核、哪些人还没重考。通用组卷工具通常不管这一段。</div>
+  </div>
+  <a class="btn btn-ghost" href="{{ prefix }}/docs">回到文件列表</a>
+</div>
+
+<div id="flow-card" class="card" style="margin-bottom:16px">
+  <div class="card-title"><h2>版本闭环 · 四步</h2><span class="muted">文件改了 → 题失效 → 人待重考，一条线走完</span></div>
+  <div id="flow" class="row" style="align-items:stretch;gap:8px">
+    <div class="skeleton" style="height:64px;flex:1"></div>
+    <div class="skeleton" style="height:64px;flex:1"></div>
+    <div class="skeleton" style="height:64px;flex:1"></div>
+    <div class="skeleton" style="height:64px;flex:1"></div>
+  </div>
+</div>
+
+<div id="diff-head" class="card"><div class="skeleton" style="height:52px"></div></div>
+<div id="changes" style="margin-top:16px"></div>
+
+<div class="card">
+  <div class="card-title"><h2>处理动作</h2><span class="muted">标记幂等：连点两次数量不变</span></div>
+  <div class="row">
+    <button class="btn trainer-only" id="btn-mark">批量标记失效题</button>
+    <a class="btn btn-plain" id="btn-retake" href="#">用新版生成重考卷</a>
+    <span id="mark-state" class="muted" style="font-size:12px"></span>
+  </div>
+  <div id="mark-result" style="margin-top:12px"></div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const $ = s => document.querySelector(s);
+  let baseId = Number(App.qs("base") || 0), newId = Number(App.qs("new") || 0), data = null;
+  let pendingRetake = null, needsReview = null;
+
+  async function boot() {
+    if (!baseId || !newId) {
+      const r = await App.api("/api/docs");
+      const docs = r.items || [];
+      const current = docs.find(d => d.is_current && d.code);
+      if (!current) {
+        $("#diff-head").innerHTML = '<div class="empty"><b>还没有可对比的版本</b>先上传同一文件的第二个版本</div>';
+        return;
+      }
+      newId = current.id;
+      const old = docs.find(d => d.code === current.code && d.id !== current.id);
+      if (!old) {
+        $("#diff-head").innerHTML = '<div class="empty"><b>只有当前版本</b>上传新版后即可对比</div>';
+        return;
+      }
+      baseId = old.id;
+    }
+    await load();
+  }
+
+  async function load() {
+    try {
+      data = await App.api(`/api/docs/diff?base=${baseId}&new=${newId}`);
+      renderHead();
+      renderChanges();
+      loadFlowStats();
+      $("#btn-retake").href = "/exam?doc_id=" + newId;
+    } catch (e) {
+      $("#diff-head").innerHTML = `<div class="quote danger">${App.esc(e.message)}</div>`;
+    }
+  }
+
+  async function loadFlowStats() {
+    try { const o = await App.api("/api/analytics/overview"); pendingRetake = o.pending_retake; } catch (e) { /* 角色或空库 */ }
+    try { const st = await App.api("/api/status"); needsReview = st.needs_review; } catch (e) { /* 忽略 */ }
+    renderFlow();
+  }
+
+  function flowStep(n, title, value, note, extra) {
+    return `<div style="flex:1;min-width:150px;border:1px solid #dfe9e5;border-radius:10px;padding:10px 12px;background:#fff">
+      <div class="muted" style="font-size:11px;letter-spacing:.08em">STEP 0${n}</div>
+      <div style="font-weight:600;margin:2px 0">${title}</div>
+      <div style="font-size:20px;color:#2f6f62;font-weight:700;line-height:1.2">${value}</div>
+      <div class="muted" style="font-size:11px;margin-top:2px">${note || ""}</div>${extra || ""}</div>`;
+  }
+
+  function renderFlow() {
+    if (!data) return;
+    const s = data.stat;
+    $("#flow").innerHTML =
+      flowStep(1, "文件改版", `V${App.esc(data.base.version)} → V${App.esc(data.new.version)}`,
+        `修改 ${s.changed} · 新增 ${s.added} · 删除 ${s.removed} · 平移 ${s.moved}`) +
+      flowStep(2, "条款对齐", `${s.unchanged} 条未变`, "编号平移不算修改") +
+      flowStep(3, "失效题", needsReview == null ? "待标记" : `${needsReview} 道`,
+        needsReview == null ? "点下方「批量标记」" : "已写入待复核") +
+      flowStep(4, "待重考", pendingRetake == null ? "—" : `${pendingRetake} 人`, "旧版通过、新版未通过",
+        `<div style="margin-top:6px"><a class="btn btn-plain btn-sm" href="${App.url("/exam?doc_id=" + newId)}">生成重考卷</a></div>`);
+  }
+
+  function renderHead() {
+    const s = data.stat;
+    $("#diff-head").innerHTML = `
+      <div class="spread">
+        <div><h2 style="margin:0">${App.esc(data.base.title)}：V${App.esc(data.base.version)} → V${App.esc(data.new.version)}</h2>
+          <div class="muted" style="font-size:12px">${App.esc(data.base.code)} · 生效 ${App.esc(data.base.effective_date || "—")} → ${App.esc(data.new.effective_date || "—")}</div></div>
+        <div class="row">
+          <span class="tag needs_review">修改 ${s.changed}</span>
+          <span class="tag ok">新增 ${s.added}</span>
+          <span class="tag">编号平移 ${s.moved}</span>
+          <span class="tag retired">删除 ${s.removed}</span>
+          <span class="tag">未变 ${s.unchanged}</span>
+        </div>
+      </div>`;
+    renderFlow();
+  }
+
+  function htmlFromDiff(side, wordDiff) {
+    let out = "";
+    (wordDiff || []).forEach(op => {
+      const isEqual = op.op === "equal";
+      const text = side === "old" ? op.old : op.new;
+      if (isEqual) out += App.esc(text);
+      else if (side === "old" && (op.op === "replace" || op.op === "delete") && text) out += `<span class="del">${App.esc(text)}</span>`;
+      else if (side === "new" && (op.op === "replace" || op.op === "insert") && text) out += `<span class="ins">${App.esc(text)}</span>`;
+    });
+    return out;
+  }
+
+  async function renderChanges() {
+    const changed = (data.changes || []).filter(c => c.type !== "unchanged");
+    if (!changed.length) {
+      $("#changes").innerHTML = '<div class="card"><div class="empty"><b>两版条款完全一致</b>没有需要复核的题</div></div>';
+      return;
+    }
+    const box = $("#changes");
+    box.innerHTML = "";
+    for (const c of changed) {
+      const card = document.createElement("div");
+      card.className = "card";
+      let oldText = "", newText = "";
+      try {
+        if (c.old_id) oldText = (await App.api("/api/clauses/" + c.old_id)).text;
+        if (c.new_id) newText = (await App.api("/api/clauses/" + c.new_id)).text;
+      } catch (e) { /* 删除/新增时一侧为空 */ }
+      const oldHtml = c.word_diff && c.word_diff.length ? htmlFromDiff("old", c.word_diff) : App.esc(oldText);
+      const newHtml = c.word_diff && c.word_diff.length ? htmlFromDiff("new", c.word_diff) : App.esc(newText);
+      card.innerHTML = `
+        <div class="spread" style="margin-bottom:10px">
+          <div><b>${c.old_no ? "旧 " + App.esc(c.old_no) : "旧 —"}</b> → <b>${c.new_no ? "新 " + App.esc(c.new_no) : "已删除"}</b>
+            <span class="tag" style="margin-left:6px">${App.esc(c.heading)}</span></div>
+          <span class="diff-mark ${c.type}">${App.labelDiff(c.type)}</span>
+        </div>
+        <div class="diff-grid">
+          <div class="diff-old">${oldHtml || '<span class="muted">（无旧条款）</span>'}</div>
+          <div class="diff-mid"><span class="diff-mark ${c.type}">${App.labelDiff(c.type)}</span>
+            <span class="muted" style="font-size:11px">相似度<br>${c.text_similarity}</span></div>
+          <div class="diff-new">${newHtml || '<span class="muted">（已删除）</span>'}</div>
+        </div>
+        <div class="quote ${c.type === "removed" ? "danger" : "warn"}" style="margin-top:10px;font-size:12px">${App.esc(c.summary)}</div>`;
+      box.appendChild(card);
+    }
+  }
+
+  async function mark() {
+    if (!data) return;
+    if (!confirm("将把变更/删除条款上的题标为「待复核」，确定继续？")) return;
+    $("#btn-mark").disabled = true;
+    try {
+      const r = await App.api(`/api/docs/${newId}/apply-review`, { method: "POST", body: { base_id: baseId } });
+      $("#mark-state").textContent = `本次新标记 ${r.marked_questions.length} 道；受影响员工 ${r.impacted.length} 人`;
+      $("#mark-result").innerHTML = `
+        <div class="grid-2">
+          <div><h3>待复核题（${r.marked_questions.length}）</h3>
+            ${r.marked_questions.length ? r.marked_questions.map(q => `<div class="quote warn" style="margin-bottom:6px;font-size:12px"><b>题 ${q.question_id}</b> ${App.esc(q.stem).slice(0, 70)}<div class="muted">${App.esc(q.reason)}</div></div>`).join("") : '<div class="empty">没有新增待复核题（可能已标记过）</div>'}
+          </div>
+          <div><h3>受影响员工（${r.impacted.length}）</h3>
+            <div class="table-wrap"><table class="table"><thead><tr><th>姓名</th><th>岗位</th><th>班组</th><th>旧版</th><th>分数</th></tr></thead>
+              <tbody>${r.impacted.map(u => `<tr><td>${App.esc(u.user)}</td><td>${App.esc(u.post)}</td><td>${App.esc(u.team)}</td><td>V${App.esc(u.last_version)}</td><td>${u.last_score}</td></tr>`).join("")}</tbody></table></div>
+          </div>
+        </div>`;
+      App.toast("标记完成");
+      loadFlowStats();
+    } catch (e) { App.toast(e.message, "err"); }
+    $("#btn-mark").disabled = false;
+  }
+
+  $("#btn-mark").addEventListener("click", mark);
+  boot();
+})();
+</script>
+{% endblock %}

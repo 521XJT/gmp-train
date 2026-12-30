@@ -1,0 +1,194 @@
+{% extends "base.html" %}
+{% block title %}文件与条款{% endblock %}
+{% block crumb %}文件与条款{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>文件与条款</h1>
+    <div class="sub">上传 GMP / SOP 文件，逐条切分；每一条都保留原文与可回读的偏移。</div>
+  </div>
+  <span class="tag">支持 docx / pdf / txt · 单文件 ≤ 20MB</span>
+</div>
+
+<div class="card trainer-only">
+  <div class="card-title"><h2>上传文件</h2><span class="muted">解析失败会明确告诉你原因，不静默返回空结果</span></div>
+  <div id="drop" class="card" style="border-style:dashed;text-align:center;box-shadow:none;cursor:pointer;padding:26px">
+    <b>拖拽文件到这里，或点击选择</b>
+    <div class="muted" style="margin-top:5px;font-size:12px">docx / pdf / txt · 扫描件不做 OCR，会直接拒绝</div>
+    <input id="file" type="file" accept=".docx,.pdf,.txt,.md" class="hidden">
+    <div id="upload-state" class="muted" style="margin-top:8px;font-size:12px"></div>
+  </div>
+</div>
+
+<div class="grid-2 docs-layout">
+  <div class="card">
+    <div class="card-title"><h2>文件</h2><span id="doc-count" class="muted"></span></div>
+    <div id="doc-list" class="list"><div class="skeleton" style="height:64px"></div></div>
+  </div>
+
+  <div class="card">
+    <div class="card-title">
+      <div>
+        <h2 id="doc-title">条款</h2>
+        <div id="doc-sub" class="muted" style="font-size:12px"></div>
+      </div>
+      <select id="kind-filter" class="input" style="width:150px">
+        <option value="">全部类型</option>
+        <option value="shall">应当/禁止</option>
+        <option value="threshold">数值阈值</option>
+        <option value="approval">审批</option>
+        <option value="deadline">时限</option>
+        <option value="record">记录</option>
+        <option value="training">培训</option>
+        <option value="role">职责</option>
+        <option value="penalty">追责</option>
+        <option value="general">未归类</option>
+      </select>
+    </div>
+    <div class="grid-2 clause-layout">
+      <div id="clause-list" class="list" style="max-height:640px;overflow:auto"><div class="empty"><b>先上传一份文件</b>条款会出现在这里</div></div>
+      <div id="clause-detail" class="card" style="box-shadow:none;background:#fbfdfc">
+        <div class="empty"><b>点左栏条款</b>右侧显示原文、类型标签与高亮</div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  let docs = [], currentDoc = null, currentClause = null, clauses = [];
+  const $ = (s) => document.querySelector(s);
+
+  async function loadDocs(selectId) {
+    try {
+      const r = await App.api("/api/docs");
+      docs = r.items || [];
+      $("#doc-count").textContent = docs.length + " 份";
+      const box = $("#doc-list");
+      if (!docs.length) {
+        box.innerHTML = '<div class="empty"><b>还没有文件</b>上传第一份 SOP 试试</div>';
+        return;
+      }
+      box.innerHTML = docs.map(d => `
+        <div class="list-item ${currentDoc && currentDoc.id === d.id ? "active" : ""}" data-doc="${d.id}">
+          <div class="t">${App.esc(d.title || d.code || "未命名")} <span class="tag">V${App.esc(d.version || "—")}</span></div>
+          <div class="m">${App.esc(d.code || "未编号")} · ${d.clause_count} 条 · 题目 ${d.question_count || 0}</div>
+          <div class="m">${d.is_current ? "当前版本" : "历史版本"} · 生效 ${App.esc(d.effective_date || "未写明")}</div>
+          <div class="row" style="margin-top:6px">
+            <a class="btn btn-ghost btn-sm trainer-only" href="{{ prefix }}/docs/diagnose?doc_id=${d.id}" onclick="event.stopPropagation()">切分诊断</a>
+          </div>
+        </div>`).join("");
+      box.querySelectorAll("[data-doc]").forEach(el => el.addEventListener("click", () => selectDoc(Number(el.dataset.doc))));
+      const wanted = Number(App.qs("doc_id") || 0);
+      const target = selectId || docs.find(d => d.id === wanted) || docs.find(d => d.is_current && d.code) || docs[0];
+      if (target) selectDoc(target.id);
+    } catch (e) { App.toast(e.message, "err"); }
+  }
+
+  async function selectDoc(id) {
+    currentDoc = docs.find(d => d.id === id);
+    if (!currentDoc) return;
+    document.querySelectorAll("#doc-list .list-item").forEach(el => {
+      el.classList.toggle("active", Number(el.dataset.doc) === id);
+    });
+    $("#doc-title").textContent = currentDoc.title || "条款";
+    const others = docs.filter(d => d.code && d.code === currentDoc.code && d.id !== currentDoc.id);
+    $("#doc-sub").innerHTML = `${App.esc(currentDoc.code || "未编号")} · V${App.esc(currentDoc.version || "—")} · ${currentDoc.clause_count} 条` +
+      (others.length ? ` · <a href="{{ prefix }}/docs/diff?base=${others[others.length - 1].id}&new=${currentDoc.id}">与 V${App.esc(others[others.length - 1].version)} 对比</a>` : "");
+    await loadClauses(id);
+  }
+
+  async function loadClauses(docId) {
+    const box = $("#clause-list");
+    box.innerHTML = '<div class="skeleton" style="height:46px"></div><div class="skeleton" style="height:46px"></div>';
+    try {
+      const kind = $("#kind-filter").value;
+      const r = await App.api(`/api/docs/${docId}/clauses?size=300&kind=${encodeURIComponent(kind)}`);
+      clauses = r.items || [];
+      if (!clauses.length) {
+        box.innerHTML = '<div class="empty"><b>没有匹配条款</b>换个类型筛选看看</div>';
+        return;
+      }
+      box.innerHTML = clauses.map(c => `
+        <div class="list-item" data-clause="${c.id}">
+          <div class="t">${App.esc(c.no)} <span class="muted" style="font-weight:400">${App.esc(c.heading).slice(0, 22)}</span></div>
+          <div class="m">${App.esc(c.text).replace(/\n/g, " ").slice(0, 58)}</div>
+          <div style="margin-top:4px">${App.kindTags(c.kinds)}</div>
+        </div>`).join("");
+      box.querySelectorAll("[data-clause]").forEach(el => el.addEventListener("click", () => showClause(Number(el.dataset.clause))));
+      if (clauses[0]) showClause(clauses[0].id);
+    } catch (e) { box.innerHTML = '<div class="empty"><b>加载失败</b>' + App.esc(e.message) + '</div>'; }
+  }
+
+  function highlight(text, spans) {
+    let out = "", pos = 0;
+    (spans || []).forEach(s => {
+      if (s.start < pos) return;
+      out += App.esc(text.slice(pos, s.start));
+      out += `<mark title="${App.esc(App.labelKind(s.kind))}">${App.esc(text.slice(s.start, s.end))}</mark>`;
+      pos = s.end;
+    });
+    return out + App.esc(text.slice(pos));
+  }
+
+  async function showClause(id) {
+    document.querySelectorAll("#clause-list .list-item").forEach(el => {
+      el.classList.toggle("active", Number(el.dataset.clause) === id);
+    });
+    const box = $("#clause-detail");
+    box.innerHTML = '<div class="skeleton" style="height:110px"></div>';
+    try {
+      const c = await App.api(`/api/clauses/${id}`);
+      currentClause = c;
+      box.innerHTML = `
+        <div class="spread"><h3 style="margin:0">${App.esc(c.no)} <span class="muted" style="font-size:12px">${App.esc(c.heading)}</span></h3>
+          <button class="btn btn-sm" id="gen-one">以此条出题</button></div>
+        <div class="muted" style="font-size:12px;margin:6px 0 10px">${App.esc(c.doc_code)} · V${App.esc(c.doc_version)} · 偏移 ${c.start_off}-${c.end_off}</div>
+        <div>${App.kindTags(c.kinds)}</div>
+        <div class="clause-text" style="margin-top:10px">${highlight(c.text, c.highlights)}</div>
+        <div class="muted" style="font-size:12px;margin-top:10px">原文逐字保留；高亮仅标注规则词，不改变正文。</div>`;
+      $("#gen-one").addEventListener("click", async () => {
+        try {
+          const r = await App.api("/api/bank/generate", { method: "POST", body: { doc_id: c.doc_id, limit: 5, clause_id: c.id } });
+          App.toast(`已生成 ${r.created} 道题，题库分 ${r.score.score}`);
+          if (r.created) location.href = App.url("/bank?doc_id=" + c.doc_id);
+        } catch (e) { App.toast(e.message, "err"); }
+      });
+    } catch (e) { box.innerHTML = '<div class="empty"><b>加载失败</b>' + App.esc(e.message) + '</div>'; }
+  }
+
+  async function upload(file) {
+    if (!file) return;
+    const state = $("#upload-state");
+    state.textContent = "正在上传并解析：" + file.name + "…";
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const r = await App.api("/api/docs/upload", { method: "POST", body: fd });
+      if (r.duplicated) {
+        state.textContent = r.message;
+        App.toast(r.message, "warn");
+      } else {
+        state.textContent = `已切出 ${r.clause_count} 条条款（未归类 ${r.unparsed_count} 条）`;
+        App.toast(`解析完成：${r.clause_count} 条条款`);
+      }
+      await loadDocs(r.doc_id);
+    } catch (e) {
+      state.textContent = "解析失败：" + e.message;
+      App.toast(e.message, "err");
+    }
+    $("#file").value = "";
+  }
+
+  $("#drop").addEventListener("click", () => $("#file").click());
+  $("#file").addEventListener("change", e => upload(e.target.files[0]));
+  ["dragover", "dragenter"].forEach(ev => $("#drop").addEventListener(ev, e => { e.preventDefault(); $("#drop").style.borderColor = "#2f6f62"; }));
+  ["dragleave", "drop"].forEach(ev => $("#drop").addEventListener(ev, e => { e.preventDefault(); $("#drop").style.borderColor = ""; }));
+  $("#drop").addEventListener("drop", e => upload(e.dataTransfer.files[0]));
+  $("#kind-filter").addEventListener("change", () => currentDoc && loadClauses(currentDoc.id));
+
+  loadDocs();
+})();
+</script>
+{% endblock %}

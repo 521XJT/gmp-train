@@ -1,0 +1,252 @@
+{% extends "base.html" %}
+{% block title %}学情台账{% endblock %}
+{% block crumb %}学情台账{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>学情与培训台账</h1>
+    <div class="sub">谁弱在哪一条、哪个岗位集体错、改版后谁还没重考——一页看清。</div>
+  </div>
+  <div class="row">
+    <button class="btn btn-plain" onclick="window.print()">打印</button>
+    <a class="btn" id="export-btn" href="{{ prefix }}/api/records/export" target="_blank">导出台账 xlsx</a>
+  </div>
+</div>
+
+<div class="stats" id="stat-cards">
+  <div class="stat"><div class="k">参考人次</div><div class="v" id="s-attempts">—</div></div>
+  <div class="stat"><div class="k">通过率</div><div class="v" id="s-pass">—</div></div>
+  <div class="stat"><div class="k">平均分</div><div class="v" id="s-avg">—</div></div>
+  <div class="stat"><div class="k">待重考人数</div><div class="v" id="s-retake">—</div></div>
+</div>
+
+<div class="card">
+  <div class="card-title"><h2>台账</h2>
+    <div class="row">
+      <select class="input" id="f-post" style="width:150px"><option value="">全部岗位</option></select>
+      <select class="input" id="f-team" style="width:130px"><option value="">全部班组</option></select>
+      <select class="input" id="f-doc" style="width:230px"><option value="">全部文件</option></select>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr><th>姓名</th><th>岗位</th><th>班组</th><th>文件</th><th>版本</th><th>分数</th><th>结果</th><th>错题条款</th><th>签字时间</th></tr></thead>
+      <tbody id="record-body"><tr><td colspan="9" class="empty">加载中…</td></tr></tbody>
+    </table>
+  </div>
+  <div class="row" style="justify-content:space-between;margin-top:10px">
+    <span class="muted" id="record-total"></span>
+    <div class="row"><button class="btn btn-plain btn-sm" id="r-prev">上一页</button><button class="btn btn-plain btn-sm" id="r-next">下一页</button></div>
+  </div>
+</div>
+
+<div class="grid-2 records-layout">
+  <div class="card">
+    <div class="card-title"><h2>岗位 × 薄弱条款热力图</h2><span class="muted">颜色越深错误率越高，点格子看人名</span></div>
+    <div id="heatmap" class="heatmap"><div class="skeleton" style="height:160px"></div></div>
+    <div id="hm-detail" class="muted" style="font-size:12px;margin-top:8px">点击任一格子查看出错人员</div>
+  </div>
+  <div class="card">
+    <div class="card-title"><h2>版本通过率</h2><span class="muted" id="ver-code"></span></div>
+    <div id="version-chart" style="height:220px"></div>
+    <div id="weak-list" style="margin-top:10px"></div>
+  </div>
+</div>
+
+<div class="card" style="margin-top:14px">
+  <div class="card-title"><h2>员工能力画像 · 五维雷达</h2>
+    <div class="row">
+      <select class="input" id="p-user" style="width:190px"></select>
+      <span class="muted">五维均由台账可复算</span>
+    </div>
+  </div>
+  <div class="grid-2" style="grid-template-columns:1.05fr .95fr;align-items:start">
+    <div id="profile-radar" style="height:300px"></div>
+    <div>
+      <div id="profile-summary" class="muted" style="font-size:13px;margin-bottom:8px">选择员工后显示画像</div>
+      <div class="muted" style="font-size:12px;margin:6px 0 2px">集体薄弱 · 建议复训 / 核对文件表述</div>
+      <div id="profile-group"><div class="empty" style="padding:8px">—</div></div>
+      <div class="muted" style="font-size:12px;margin:10px 0 2px">个人薄弱 · 建议单独辅导</div>
+      <div id="profile-personal"><div class="empty" style="padding:8px">—</div></div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script src="{{ prefix }}/static/echarts.min.js"></script>
+<script>
+(function () {
+  const $ = s => document.querySelector(s);
+  let page = 1, size = 12, total = 0, docs = [], filters = {}, chart = null, profileChart = null, users = [];
+
+  function color(rate) {
+    if (!rate) return "#f2f6f4";
+    const a = Math.min(.92, .12 + rate * 1.1);
+    return `rgba(47,111,98,${a})`;
+  }
+
+  async function loadOverview() {
+    const o = await App.api("/api/analytics/overview");
+    $("#s-attempts").textContent = o.attempts;
+    $("#s-pass").innerHTML = o.pass_rate + '<small>%</small>';
+    $("#s-avg").innerHTML = o.avg_score + '<small>分</small>';
+    $("#s-retake").innerHTML = o.pending_retake + '<small>人</small>';
+  }
+
+  async function loadFilters() {
+    filters = await App.api("/api/filters");
+    docs = filters.docs || [];
+    $("#f-post").innerHTML = '<option value="">全部岗位</option>' + filters.posts.map(p => `<option>${App.esc(p)}</option>`).join("");
+    $("#f-team").innerHTML = '<option value="">全部班组</option>' + filters.teams.map(p => `<option>${App.esc(p)}</option>`).join("");
+    $("#f-doc").innerHTML = '<option value="">全部文件</option>' + docs.map(d => `<option value="${d.id}">${App.esc(d.title)} · V${App.esc(d.version)}</option>`).join("");
+  }
+
+  async function loadRecords() {
+    const p = new URLSearchParams({ page, size, post: $("#f-post").value, team: $("#f-team").value, doc_id: $("#f-doc").value });
+    $("#record-body").innerHTML = '<tr><td colspan="9" class="empty">加载中…</td></tr>';
+    try {
+      const r = await App.api("/api/records?" + p.toString());
+      total = r.total;
+      $("#record-total").textContent = `共 ${total} 条`;
+      $("#export-btn").href = App.url("/api/records/export?" + p.toString());
+      if (!r.items.length) {
+        $("#record-body").innerHTML = '<tr><td colspan="9" class="empty"><b>还没有台账</b>先完成一次考核并达到及格线</td></tr>';
+        return;
+      }
+      $("#record-body").innerHTML = r.items.map(x => `
+        <tr><td><b>${App.esc(x.name)}</b></td><td>${App.esc(x.post)}</td><td>${App.esc(x.team)}</td>
+        <td>${App.esc(x.title)}</td><td>V${App.esc(x.doc_version)}</td>
+        <td><b>${x.score}</b></td><td><span class="tag ok">通过</span></td>
+        <td>${(x.wrong_clauses || []).map(c => `<span class="tag needs_review">${App.esc(c)}</span>`).join("") || "—"}</td>
+        <td class="muted">${App.esc(x.signed_at.replace("T", " "))}</td></tr>`).join("");
+    } catch (e) { $("#record-body").innerHTML = `<tr><td colspan="9" class="empty">${App.esc(e.message)}</td></tr>`; }
+  }
+
+  async function loadHeatmap() {
+    const doc = docs.find(d => String(d.id) === $("#f-doc").value) || docs.find(d => d.is_current) || docs[0];
+    if (!doc) return;
+    try {
+      const r = await App.api("/api/analytics/heatmap?doc_id=" + doc.id + "&top=12");
+      const posts = r.posts || [], clauses = r.clauses || [];
+      if (!posts.length || !clauses.length) {
+        $("#heatmap").innerHTML = '<div class="empty"><b>样本不足</b>完成更多考核后出现热力图</div>';
+        return;
+      }
+      const cols = `200px repeat(${posts.length}, minmax(58px, 1fr))`;
+      let html = `<div class="hm-head" style="text-align:left">条款</div>` + posts.map(p => `<div class="hm-head">${App.esc(p)}</div>`).join("");
+      clauses.forEach(c => {
+        const label = `${c.clause_no || ""} ${c.heading || c.summary || ""}`.trim();
+        html += `<div class="hm-row" title="${App.esc(label)}">${App.esc(label)}</div>`;
+        c.cells.forEach(cell => {
+          html += `<div class="hm-cell" style="background:${color(cell.rate)};color:${cell.rate > .45 ? "#fff" : "#2b3b36"};cursor:pointer"
+            data-info="${App.esc(cell.post + " / " + c.clause_no)}" data-names="${App.esc((cell.names || []).join("、"))}"
+            data-wrong="${cell.wrong}" data-exp="${cell.exposed}">${cell.exposed ? (cell.wrong + "/" + cell.exposed) : "—"}</div>`;
+        });
+      });
+      const box = $("#heatmap");
+      box.style.gridTemplateColumns = cols;
+      box.innerHTML = html;
+      box.querySelectorAll(".hm-cell").forEach(el => el.addEventListener("click", () => {
+        box.querySelectorAll(".hm-cell.active").forEach(x => x.classList.remove("active"));
+        el.classList.add("active");
+        $("#hm-detail").textContent = `${el.dataset.info}：错误 ${el.dataset.wrong} / 参考 ${el.dataset.exp}` +
+          (el.dataset.names ? "；人员：" + el.dataset.names : "；无人出错");
+      }));
+      const used = r.doc || doc;
+      $("#ver-code").textContent = (used.code || "") + " · 当前看 V" + used.version + (r.requested_doc_id !== r.doc_id ? "（新版暂无考核，回退旧版）" : "");
+      loadVersions(used.code);
+    } catch (e) { $("#heatmap").innerHTML = '<div class="empty">' + App.esc(e.message) + '</div>'; }
+  }
+
+  async function loadVersions(code) {
+    if (!code) return;
+    try {
+      const r = await App.api("/api/analytics/versions?code=" + encodeURIComponent(code));
+      const items = r.items || [];
+      if (!chart) chart = echarts.init($("#version-chart"));
+      chart.setOption({
+        grid: { left: 38, right: 16, top: 22, bottom: 28 },
+        tooltip: { trigger: "axis" },
+        xAxis: { type: "category", data: items.map(x => "V" + x.version), axisLine: { lineStyle: { color: "#c9d6d1" } } },
+        yAxis: { type: "value", max: 100, axisLabel: { formatter: "{value}%" }, splitLine: { lineStyle: { color: "#edf2f0" } } },
+        series: [{
+          type: "bar", data: items.map(x => x.pass_rate), barWidth: 26,
+          itemStyle: { color: "#2f6f62", borderRadius: [4, 4, 0, 0] },
+          label: { show: true, position: "top", formatter: "{c}%", color: "#47615a" }
+        }]
+      });
+    } catch (e) { $("#version-chart").innerHTML = '<div class="empty">版本数据加载失败</div>'; }
+  }
+
+  async function loadWeak() {
+    const docId = $("#f-doc").value || (docs.find(d => d.is_current) || {}).id;
+    if (!docId) return;
+    try {
+      const r = await App.api("/api/analytics/weak?doc_id=" + docId);
+      const items = r.items || [];
+      $("#weak-list").innerHTML = items.length ? `<div class="muted" style="font-size:12px;margin-bottom:4px">Top 薄弱条款（参考人次 ≥3）</div>` +
+        items.slice(0, 5).map(w => `<div class="spread" style="border-bottom:1px solid #eef2f0;padding:6px 0;font-size:12px">
+          <span>${App.esc(w.clause_no)} ${App.esc((w.summary || "").slice(0, 14))}</span>
+          <span class="tag needs_review">${Math.round(w.rate * 100)}% · ${w.wrong}/${w.attempts}</span></div>`).join("")
+        : '<div class="empty" style="padding:10px">参考人次不足 3，暂不排名</div>';
+    } catch (e) { $("#weak-list").innerHTML = ""; }
+  }
+
+  async function loadUsers() {
+    try {
+      const r = await App.api("/api/users");
+      users = r.items || [];
+      $("#p-user").innerHTML = users.map(u => `<option value="${u.id}">${App.esc(u.name)} · ${App.esc(u.post)}</option>`).join("");
+    } catch (e) { /* 忽略 */ }
+  }
+
+  function currentDocId() {
+    return $("#f-doc").value || (docs.find(d => d.is_current) || docs[0] || {}).id;
+  }
+
+  function renderAttr(sel, items, isGroup) {
+    if (!items || !items.length) { $(sel).innerHTML = '<div class="empty" style="padding:8px">无</div>'; return; }
+    $(sel).innerHTML = items.slice(0, 6).map(x => `<div class="spread" style="border-bottom:1px solid #eef2f0;padding:5px 0;font-size:12px">
+      <span>${App.esc(x.clause_no)} ${App.esc((x.summary || "").slice(0, 14))}</span>
+      <span class="tag ${isGroup ? "needs_review" : "ok"}">${x.global_rate == null ? ("本人错 " + x.wrong_count + " 次") : ("全局 " + x.global_rate + "%")}</span></div>`).join("");
+  }
+
+  async function loadProfile() {
+    const docId = currentDocId(), uid = $("#p-user").value;
+    if (!docId || !uid) return;
+    try {
+      const p = await App.api(`/api/analytics/profile?doc_id=${docId}&user_id=${uid}`);
+      $("#profile-summary").textContent = p.summary || "暂无画像";
+      const radar = p.radar || [];
+      if (!profileChart) profileChart = echarts.init($("#profile-radar"));
+      profileChart.setOption({
+        tooltip: {},
+        radar: {
+          indicator: radar.map(d => ({ name: d.label, max: 100 })), radius: "66%",
+          axisName: { color: "#47615a", fontSize: 11 },
+          splitLine: { lineStyle: { color: "#dfe9e5" } },
+          splitArea: { areaStyle: { color: ["#f7fbf9", "#eef5f2"] } }
+        },
+        series: [{ type: "radar", data: [{ value: radar.map(d => d.score), name: "能力分" }],
+          areaStyle: { color: "rgba(47,111,98,.25)" }, lineStyle: { color: "#2f6f62" }, itemStyle: { color: "#2f6f62" } }]
+      }, true);
+      renderAttr("#profile-group", (p.attribution || {}).group, true);
+      renderAttr("#profile-personal", (p.attribution || {}).personal, false);
+    } catch (e) { $("#profile-summary").textContent = "画像加载失败：" + e.message; }
+  }
+
+  $("#f-post").addEventListener("change", () => { page = 1; loadRecords(); });
+  $("#f-team").addEventListener("change", () => { page = 1; loadRecords(); });
+  $("#f-doc").addEventListener("change", () => { page = 1; loadRecords(); loadHeatmap(); loadWeak(); loadProfile(); });
+  $("#p-user").addEventListener("change", loadProfile);
+  $("#r-prev").addEventListener("click", () => { if (page > 1) { page--; loadRecords(); } });
+  $("#r-next").addEventListener("click", () => { if (page * size < total) { page++; loadRecords(); } });
+  window.addEventListener("resize", () => { chart && chart.resize(); profileChart && profileChart.resize(); });
+
+  (async function init() {
+    await Promise.all([loadOverview(), loadFilters(), loadUsers()]);
+    await Promise.all([loadRecords(), loadHeatmap(), loadWeak(), loadProfile()]);
+  })();
+})();
+</script>
+{% endblock %}

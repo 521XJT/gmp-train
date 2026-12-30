@@ -1,0 +1,19 @@
+# Python and local runtime state
+__pycache__/
+*.pyc
+.pytest_cache/
+.venv/
+venv/
+data/
+.env
+*.log
+*.xlsx
+*.sqlite
+*.db
+*.db-wal
+*.db-shm
+# Editors / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}全局搜索{% endblock %}
+{% block crumb %}全局搜索{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>全局条款搜索</h1>
+    <div class="sub">跨文件搜索条款号、标题和正文；结果带文件、版本、类型标签，可直接回到文件。</div>
+  </div>
+</div>
+
+<div class="card">
+  <form class="row" id="search-form">
+    <input class="input" id="search-input" name="q" style="flex:1;min-width:260px" value="{{ q }}" placeholder="搜索：清场有效期 / 偏差上报 / 12 小时">
+    <button class="btn" type="submit">搜索</button>
+  </form>
+  <div class="muted" id="search-meta" style="font-size:12px;margin-top:8px"></div>
+</div>
+
+<div id="search-results" style="margin-top:16px"><div class="card"><div class="skeleton" style="height:100px"></div></div></div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const $ = s => document.querySelector(s);
+  const initial = new URLSearchParams(location.search).get("q") || "";
+  if (!initial) $("#search-input").value = "";
+
+  async function run() {
+    const q = $("#search-input").value.trim();
+    if (!q) return;
+    $("#search-meta").textContent = "正在搜索…";
+    $("#search-results").innerHTML = '<div class="card"><div class="skeleton" style="height:100px"></div></div>';
+    try {
+      const r = await App.api("/api/search?q=" + encodeURIComponent(q) + "&limit=30");
+      $("#search-meta").textContent = `「${q}」找到 ${r.total} 条，显示 ${r.items.length} 条`;
+      if (!r.items.length) {
+        $("#search-results").innerHTML = '<div class="card"><div class="empty"><b>没有匹配条款</b>试试更短的关键词，例如「偏差」「清场」「保存」</div></div>';
+        return;
+      }
+      $("#search-results").innerHTML = r.items.map(x => `
+        <div class="card search-hit">
+          <div class="spread">
+            <div><b>${App.esc(x.no)}</b> <span class="muted">${App.esc(x.heading)}</span></div>
+            <div>${App.kindTags(x.kinds)}</div>
+          </div>
+          <div class="muted" style="font-size:12px;margin:5px 0">${App.esc(x.doc_title)} · V${App.esc(x.version || "—")} · ${x.is_current ? "当前版本" : "历史版本"}</div>
+          <div class="clause-text" style="font-size:13px;max-height:130px;overflow:auto">${App.esc(x.text)}</div>
+          <div class="row" style="margin-top:8px"><a class="btn btn-ghost btn-sm" href="{{ prefix }}/docs?doc_id=${x.doc_id}">打开文件</a></div>
+        </div>`).join("");
+    } catch (e) {
+      $("#search-meta").textContent = "";
+      $("#search-results").innerHTML = `<div class="card"><div class="quote danger">${App.esc(e.message)}</div></div>`;
+    }
+  }
+  $("#search-form").addEventListener("submit", e => { e.preventDefault(); history.replaceState(null, "", "?q=" + encodeURIComponent($("#search-input").value.trim())); run(); });
+  if (initial) run();
+  else $("#search-input").focus();
+})();
+</script>
+{% endblock %}

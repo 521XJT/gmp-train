@@ -1,0 +1,189 @@
+{% extends "base.html" %}
+{% block title %}切分诊断{% endblock %}
+{% block crumb %}文件与条款 / 切分诊断{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>切分诊断</h1>
+    <div class="sub">重新解析文件，逐条验证「能不能回读原文」，并把没进入条款的行摊开给你看。</div>
+  </div>
+  <div class="row">
+    <select id="diag-doc" class="input diag-select"></select>
+    <a class="btn btn-plain" href="{{ prefix }}/docs">回到文件</a>
+  </div>
+</div>
+
+<div id="diag-head" class="card"><div class="skeleton" style="height:54px"></div></div>
+<div class="stats diag-stats" id="diag-stats"></div>
+
+<div class="grid-2 diag-layout" style="margin-top:16px">
+  <div class="card">
+    <div class="card-title"><h2>问题清单</h2><span class="muted">先看错误，再看警告</span></div>
+    <div id="diag-issues"><div class="skeleton" style="height:80px"></div></div>
+  </div>
+  <div class="card">
+    <div class="card-title"><h2>类型分布</h2><span class="muted">未归类越少越好</span></div>
+    <div id="diag-kinds" class="chips"></div>
+    <div class="card-title" style="margin-top:18px"><h2>未归入任何条款的行</h2><span class="muted" id="excluded-count"></span></div>
+    <div id="diag-excluded" class="diag-excluded"><div class="skeleton" style="height:70px"></div></div>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title"><h2>条款逐条检查</h2><span class="muted">点一行看全文；「回读」= offset 能否取回 text_norm</span></div>
+  <div class="table-wrap" style="max-height:520px">
+    <table class="table">
+      <thead><tr><th style="width:48px">#</th><th style="width:90px">条款号</th><th>标题 / 预览</th><th style="width:130px">类型</th><th style="width:64px">汉字</th><th style="width:64px">回读</th><th style="width:120px">标记</th></tr></thead>
+      <tbody id="diag-clauses"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
+    </table>
+  </div>
+  <div id="diag-detail" class="card" style="box-shadow:none;background:#fbfdfc;margin-top:12px">
+    <div class="empty"><b>点表格中的条款</b>这里显示全文与诊断标记</div>
+  </div>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const $ = s => document.querySelector(s);
+  let docs = [], clauses = [], current = null;
+
+  const statusText = { ok: "未发现异常", attention: "需要人工看一眼", failed: "存在阻塞问题" };
+  const statusClass = { ok: "ok", attention: "needs_review", failed: "fail" };
+
+  async function init() {
+    try {
+      const r = await App.api("/api/docs");
+      docs = r.items || [];
+      if (!docs.length) {
+        $("#diag-head").innerHTML = '<div class="empty"><b>还没有文件</b>先上传一份 SOP</div>';
+        return;
+      }
+      $("#diag-doc").innerHTML = docs.map(d => `<option value="${d.id}">${App.esc(d.title)} · V${App.esc(d.version || "—")}</option>`).join("");
+      const wanted = Number(App.qs("doc_id") || 0);
+      const target = docs.find(d => d.id === wanted) || docs.find(d => d.is_current && d.code) || docs[0];
+      $("#diag-doc").value = target.id;
+      await load(target.id);
+    } catch (e) {
+      $("#diag-head").innerHTML = `<div class="quote danger">${App.esc(e.message)}</div>`;
+    }
+  }
+
+  async function load(id) {
+    $("#diag-head").innerHTML = '<div class="skeleton" style="height:54px"></div>';
+    $("#diag-stats").innerHTML = "";
+    $("#diag-issues").innerHTML = '<div class="skeleton" style="height:80px"></div>';
+    try {
+      const r = await App.api(`/api/docs/${id}/diagnose`);
+      current = r;
+      renderHead(r);
+      renderStats(r);
+      renderIssues(r);
+      renderKinds(r);
+      renderExcluded(r);
+      renderClauses(r);
+    } catch (e) {
+      $("#diag-head").innerHTML = `<div class="quote danger">${App.esc(e.message)}</div>`;
+    }
+  }
+
+  function renderHead(r) {
+    const d = r.doc || {};
+    const cls = statusClass[r.status] || "needs_review";
+    $("#diag-head").innerHTML = `
+      <div class="spread">
+        <div>
+          <h2 style="margin:0">${App.esc(d.title || "未命名")} <span class="tag">V${App.esc(d.version || "—")}</span></h2>
+          <div class="muted" style="font-size:12px;margin-top:4px">
+            ${App.esc(d.code || "未编号")} · 生效 ${App.esc(d.effective_date || "未写明")} ·
+            源文件 ${r.source && r.source.exists ? "存在" : "缺失"} · sha256 ${r.source && r.source.sha_match ? "一致" : "不一致"}
+          </div>
+        </div>
+        <span class="tag ${cls}">${statusText[r.status] || r.status}</span>
+      </div>`;
+  }
+
+  function renderStats(r) {
+    const s = r.stats || {};
+    const cards = [
+      ["块数", s.blocks, "解析段/表格/标题"], ["重切条款", s.clauses_reparsed, "当前解析器"],
+      ["入库条款", s.clauses_db, "数据库实际"], ["未归入行", s.excluded, "标题/元数据/目录"],
+      ["回读失败", s.reverse_failed, "必须为 0"], ["未归类占比", Math.round((s.general_ratio || 0) * 100) + "%", `${s.general || 0} 条 general`]
+    ];
+    $("#diag-stats").innerHTML = cards.map(([k, v, m]) => `
+      <div class="stat"><div class="k">${k}</div><div class="v">${v}</div>
+      <div class="muted" style="font-size:11px;margin-top:3px">${m}</div></div>`).join("");
+  }
+
+  function renderIssues(r) {
+    const issues = r.issues || [];
+    if (!issues.length) {
+      $("#diag-issues").innerHTML = '<div class="empty"><b>未发现异常</b>回读、数量、编号检查都通过</div>';
+      return;
+    }
+    const label = { error: "错误", warning: "警告", info: "提示" };
+    $("#diag-issues").innerHTML = issues.map(i => `
+      <div class="issue ${i.severity}">
+        <span class="issue-dot"></span>
+        <div><span class="severity">${label[i.severity] || i.severity}</span>${App.esc(i.message)}</div>
+      </div>`).join("");
+  }
+
+  function renderKinds(r) {
+    const kinds = r.kinds_stat || {};
+    const keys = Object.keys(kinds).sort((a, b) => kinds[b] - kinds[a]);
+    $("#diag-kinds").innerHTML = keys.length
+      ? keys.map(k => `<span class="tag ${k}">${App.labelKind(k)} ${kinds[k]}</span>`).join("")
+      : '<span class="muted">没有条款</span>';
+  }
+
+  function renderExcluded(r) {
+    const rows = r.excluded || [];
+    $("#excluded-count").textContent = rows.length ? `${rows.length} 行（最多展示 80 行）` : "0 行";
+    if (!rows.length) {
+      $("#diag-excluded").innerHTML = '<div class="empty" style="padding:14px">全部行都进入了条款</div>';
+      return;
+    }
+    $("#diag-excluded").innerHTML = `<div class="table-wrap" style="max-height:240px"><table class="table">
+      <thead><tr><th>页</th><th>类型</th><th>原因</th><th>内容</th></tr></thead>
+      <tbody>${rows.map(x => `<tr><td>${x.page || "—"}</td><td>${App.esc(x.kind)}</td><td><span class="tag">${App.esc(x.reason)}</span></td><td>${App.esc(x.text)}</td></tr>`).join("")}</tbody>
+    </table></div>`;
+  }
+
+  function renderClauses(r) {
+    clauses = r.clauses || [];
+    if (!clauses.length) {
+      $("#diag-clauses").innerHTML = '<tr><td colspan="7" class="empty"><b>没有条款</b>检查文件是否为空或格式不支持</td></tr>';
+      return;
+    }
+    $("#diag-clauses").innerHTML = clauses.map((c, i) => `
+      <tr data-index="${i}" style="cursor:pointer">
+        <td>${c.index}</td>
+        <td><b>${App.esc(c.no)}</b></td>
+        <td>${App.esc(c.heading || c.text.slice(0, 42))}</td>
+        <td>${App.kindTags(c.kinds)}</td>
+        <td>${c.han}</td>
+        <td>${c.reverse_ok ? '<span class="tag ok">通过</span>' : '<span class="tag fail">失败</span>'}</td>
+        <td>${(c.flags || []).map(f => `<span class="tag needs_review">${App.esc(f)}</span>`).join("") || "—"}</td>
+      </tr>`).join("");
+    $("#diag-clauses").querySelectorAll("tr[data-index]").forEach(tr => tr.addEventListener("click", () => showClause(Number(tr.dataset.index))));
+    showClause(0);
+  }
+
+  function showClause(idx) {
+    const c = clauses[idx];
+    if (!c) return;
+    $("#diag-detail").innerHTML = `
+      <div class="spread"><h3 style="margin:0">${App.esc(c.no)} <span class="muted" style="font-size:12px">${App.esc(c.heading)}</span></h3>
+        <div>${App.kindTags(c.kinds)}</div></div>
+      <div class="muted" style="font-size:12px;margin:6px 0 8px">
+        ${c.han} 个汉字 · ${c.chars} 字符 · 回读 ${c.reverse_ok ? "通过" : "失败"} · 入库号 ${App.esc(c.db_no || "—")}
+      </div>
+      <div class="clause-text">${App.esc(c.text)}</div>`;
+  }
+
+  $("#diag-doc").addEventListener("change", e => load(Number(e.target.value)));
+  init();
+})();
+</script>
+{% endblock %}

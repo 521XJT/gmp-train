@@ -1,0 +1,239 @@
+{% extends "base.html" %}
+{% block title %}题库{% endblock %}
+{% block crumb %}题库工厂{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>题库工厂</h1>
+    <div class="sub">规则模板出题，不调大模型。每道题必须能指回条款原文，数字必须能在 quote 里找到。</div>
+  </div>
+  <div class="row">
+    <a class="btn btn-ghost" id="export-btn" href="#" target="_blank">导出 xlsx</a>
+    <button class="btn btn-plain" id="bulk-ok">批量设为已确认</button>
+  </div>
+</div>
+
+<div class="card">
+  <div class="card-title"><h2>生成题库</h2><span class="muted">同一 clause 最多 2 题；抽不出合格单句就跳过，不硬凑</span></div>
+  <div class="row">
+    <select id="gen-doc" class="input" style="max-width:300px"></select>
+    <input id="gen-limit" class="input" type="number" value="60" min="1" max="200" style="width:110px">
+    <button class="btn" id="gen-btn">生成题目并打分</button>
+    <span id="gen-state" class="muted" style="font-size:12px"></span>
+  </div>
+  <div id="score-box" class="hidden" style="margin-top:12px"></div>
+</div>
+
+<div class="card">
+  <div class="card-title">
+    <h2>题目列表</h2>
+    <div class="row">
+      <select id="f-doc" class="input" style="width:220px"></select>
+      <select id="f-type" class="input" style="width:120px">
+        <option value="">全部题型</option><option value="judge">判断</option>
+        <option value="single">单选</option><option value="multi">多选</option>
+      </select>
+      <select id="f-status" class="input" style="width:130px">
+        <option value="">全部状态</option><option value="ok">已确认</option>
+        <option value="draft">草稿</option><option value="needs_review">待复核</option>
+        <option value="retired">已退役</option>
+      </select>
+    </div>
+  </div>
+  <div id="bank-meta" class="muted" style="font-size:12px;margin-bottom:8px"></div>
+  <div class="table-wrap">
+    <table class="table">
+      <thead><tr>
+        <th style="width:34px"><input type="checkbox" id="check-all"></th>
+        <th style="width:60px">ID</th><th style="width:64px">类型</th><th style="width:64px">难度</th>
+        <th>题干</th><th style="width:90px">条款号</th><th style="width:90px">状态</th>
+      </tr></thead>
+      <tbody id="bank-body"><tr><td colspan="7" class="empty">加载中…</td></tr></tbody>
+    </table>
+  </div>
+  <div class="row" style="justify-content:space-between;margin-top:10px">
+    <span class="muted" id="page-info"></span>
+    <div class="row"><button class="btn btn-plain btn-sm" id="prev">上一页</button><button class="btn btn-plain btn-sm" id="next">下一页</button></div>
+  </div>
+</div>
+
+<div class="drawer-mask" id="mask"></div>
+<aside class="drawer" id="drawer">
+  <div class="drawer-head"><h3 style="margin:0">题目编辑与原文对照</h3><button class="btn btn-plain btn-sm" id="drawer-close">关闭</button></div>
+  <div class="drawer-body" id="drawer-body"></div>
+  <div class="drawer-foot">
+    <button class="btn btn-plain" id="btn-retire">退役</button>
+    <button class="btn btn-plain" id="btn-review">转待复核</button>
+    <button class="btn" id="btn-save">保存并校验</button>
+  </div>
+</aside>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const $ = s => document.querySelector(s);
+  let docs = [], items = [], page = 1, size = 15, total = 0, current = null;
+  const selected = new Set();
+
+  async function loadDocs() {
+    const r = await App.api("/api/docs");
+    docs = r.items || [];
+    const opts = docs.map(d => `<option value="${d.id}">${App.esc(d.title)} · V${App.esc(d.version)}</option>`).join("");
+    $("#gen-doc").innerHTML = opts;
+    $("#f-doc").innerHTML = '<option value="">全部文件</option>' + opts;
+    const qd = App.qs("doc_id");
+    if (qd) { $("#f-doc").value = qd; $("#gen-doc").value = qd; }
+    const qs = App.qs("status");
+    if (qs) $("#f-status").value = qs;
+  }
+
+  async function loadBank() {
+    const body = $("#bank-body");
+    body.innerHTML = '<tr><td colspan="7" class="empty">加载中…</td></tr>';
+    try {
+      const p = new URLSearchParams({ page: page, size: size });
+      if ($("#f-doc").value) p.set("doc_id", $("#f-doc").value);
+      if ($("#f-type").value) p.set("qtype", $("#f-type").value);
+      if ($("#f-status").value) p.set("status", $("#f-status").value);
+      const r = await App.api("/api/bank?" + p.toString());
+      items = r.items || []; total = r.total;
+      $("#bank-meta").textContent = `共 ${total} 道，当前第 ${page} 页`;
+      $("#page-info").textContent = `第 ${page} / ${Math.max(1, Math.ceil(total / size))} 页`;
+      if (!items.length) { body.innerHTML = '<tr><td colspan="7" class="empty"><b>没有题目</b>先在上方生成题库</td></tr>'; return; }
+      body.innerHTML = items.map(q => `
+        <tr data-id="${q.id}">
+          <td><input type="checkbox" class="pick" data-id="${q.id}" ${selected.has(q.id) ? "checked" : ""}></td>
+          <td>${q.id}</td>
+          <td>${App.labelType(q.qtype)}</td>
+          <td>${App.esc(q.difficulty)}</td>
+          <td><div style="cursor:pointer" class="stem">${App.esc(q.stem)}</div>
+            ${q.review_reason ? '<div class="muted" style="font-size:12px;margin-top:3px">' + App.esc(q.review_reason) + '</div>' : ""}</td>
+          <td>${App.esc(q.clause_no)}</td>
+          <td><span class="tag ${q.status}">${App.labelStatus(q.status)}</span></td>
+        </tr>`).join("");
+      body.querySelectorAll("tr[data-id]").forEach(tr => tr.addEventListener("click", e => {
+        if (e.target.classList.contains("pick")) return;
+        openDrawer(Number(tr.dataset.id));
+      }));
+      body.querySelectorAll(".pick").forEach(cb => cb.addEventListener("change", () => {
+        const id = Number(cb.dataset.id);
+        cb.checked ? selected.add(id) : selected.delete(id);
+      }));
+    } catch (e) { body.innerHTML = '<tr><td colspan="7" class="empty">' + App.esc(e.message) + '</td></tr>'; }
+  }
+
+  function fillDocs(d) {
+    const id = d || (docs[0] && docs[0].id);
+    $("#export-btn").href = id ? App.url("/api/bank/export?doc_id=" + id) : "#";
+  }
+
+  function openDrawer(id) {
+    current = items.find(q => q.id === id);
+    if (!current) return;
+    const opts = current.options || [];
+    $("#drawer-body").innerHTML = `
+      <div class="muted" style="font-size:12px">题 ${current.id} · ${App.labelType(current.qtype)} · ${App.esc(current.difficulty)} · 来源 V${App.esc(current.doc_version)}</div>
+      <label class="field" style="margin-top:10px">题干</label>
+      <textarea class="input" id="d-stem" rows="4">${App.esc(current.stem)}</textarea>
+      <label class="field" style="margin-top:10px">选项（每行一个）</label>
+      <textarea class="input" id="d-options" rows="5">${App.esc(opts.join("\n"))}</textarea>
+      <label class="field" style="margin-top:10px">答案（单选填下标；多选填如 0,2）</label>
+      <input class="input" id="d-answer" value="${App.esc(current.qtype === "multi" ? (Array.isArray(JSON.parse(current.answer || "[]")) ? JSON.parse(current.answer || "[]").join(",") : current.answer) : current.answer)}">
+      <label class="field" style="margin-top:10px">状态</label>
+      <select class="input" id="d-status">
+        ${["draft","ok","needs_review","retired"].map(s => `<option value="${s}" ${s === current.status ? "selected" : ""}>${App.labelStatus(s)}</option>`).join("")}
+      </select>
+      <div style="margin-top:16px"><div class="card-title"><h3>原文对照</h3><span class="tag ${current.status}">${App.labelStatus(current.status)}</span></div>
+        <div class="quote">${App.esc(current.quote)}</div>
+        <div class="muted" style="font-size:12px;margin:10px 0 5px">条款 ${App.esc(current.clause_no)} 全文</div>
+        <div class="clause-text" style="max-height:200px;overflow:auto;background:#f7faf9;padding:10px;border-radius:6px">${App.esc(current.clause_text)}</div>
+      </div>`;
+    $("#mask").classList.add("show"); $("#drawer").classList.add("show");
+    const status = current.status;
+    $("#btn-retire").classList.toggle("hidden", status === "retired");
+    $("#btn-review").classList.toggle("hidden", status !== "draft");
+  }
+
+  function closeDrawer() { $("#mask").classList.remove("show"); $("#drawer").classList.remove("show"); current = null; }
+
+  async function save() {
+    if (!current) return;
+    const opts = $("#d-options").value.split("\n").map(s => s.trim()).filter(Boolean);
+    let ans = $("#d-answer").value.trim();
+    if (current.qtype === "multi") ans = ans.split(/[,，\s]+/).filter(Boolean).map(Number);
+    else ans = Number(ans);
+    try {
+      await App.api("/api/questions/" + current.id, {
+        method: "PATCH",
+        body: { stem: $("#d-stem").value, options: opts, answer: ans, status: $("#d-status").value }
+      });
+      App.toast("已保存，溯源与答案校验通过");
+      closeDrawer(); loadBank();
+    } catch (e) { App.toast("拒绝保存：" + e.message, "err"); }
+  }
+
+  async function changeStatus(status) {
+    if (!current) return;
+    try {
+      await App.api("/api/questions/" + current.id + "/status", { method: "POST", body: { status } });
+      App.toast("状态已更新为 " + App.labelStatus(status));
+      closeDrawer(); loadBank();
+    } catch (e) { App.toast(e.message, "err"); }
+  }
+
+  async function generate() {
+    const docId = Number($("#gen-doc").value);
+    if (!docId) return App.toast("请先上传文件", "warn");
+    $("#gen-btn").disabled = true; $("#gen-state").textContent = "正在生成并校验…";
+    try {
+      const r = await App.api("/api/bank/generate", { method: "POST", body: { doc_id: docId, limit: Number($("#gen-limit").value) } });
+      $("#gen-state").textContent = `新增 ${r.created} 道，跳过 ${r.skipped.length} 处；题库分 ${r.score.score}`;
+      renderScore(r.score);
+      loadBank();
+    } catch (e) { App.toast(e.message, "err"); $("#gen-state").textContent = ""; }
+    $("#gen-btn").disabled = false;
+  }
+
+  function renderScore(s) {
+    const box = $("#score-box"); box.classList.remove("hidden");
+    const parts = [["覆盖", s.detail.coverage, 30], ["溯源", s.detail.traceability, 30], ["答案一致", s.detail.answer_consistency, 20], ["干扰项", s.detail.distractor, 10], ["重复度", s.detail.repetition, 10]];
+    box.innerHTML = `<div class="card" style="box-shadow:none;background:#f7faf9">
+      <div class="spread"><div><b style="font-size:20px">${s.score} 分</b>
+        <span class="tag ${s.passed ? "ok" : "needs_review"}">${s.passed ? "达到发布线 85" : "低于发布线 85"}</span></div>
+        <span class="muted">覆盖 ${s.coverage.covered}/${s.coverage.eligible} 个可考条款</span></div>
+      <div class="row" style="margin-top:10px">${parts.map(([n, v, m]) => `<span class="tag">${n} ${v}/${m}</span>`).join("")}</div>
+      ${(s.worst5 && s.worst5.length) ? `<div class="muted" style="font-size:12px;margin-top:8px">最差：${App.esc(s.worst5[0].reason)}</div>` : '<div class="muted" style="font-size:12px;margin-top:8px">五项均满分</div>'}
+    </div>`;
+  }
+
+  $("#gen-btn").addEventListener("click", generate);
+  $("#f-doc").addEventListener("change", () => { page = 1; fillDocs($("#f-doc").value); loadBank(); });
+  $("#f-type").addEventListener("change", () => { page = 1; loadBank(); });
+  $("#f-status").addEventListener("change", () => { page = 1; loadBank(); });
+  $("#prev").addEventListener("click", () => { if (page > 1) { page--; loadBank(); } });
+  $("#next").addEventListener("click", () => { if (page * size < total) { page++; loadBank(); } });
+  $("#check-all").addEventListener("change", e => {
+    document.querySelectorAll(".pick").forEach(cb => { cb.checked = e.target.checked; const id = Number(cb.dataset.id); e.target.checked ? selected.add(id) : selected.delete(id); });
+  });
+  $("#bulk-ok").addEventListener("click", async () => {
+    if (!selected.size) return App.toast("先勾选题目", "warn");
+    try {
+      const r = await App.api("/api/questions/bulk-ok", { method: "POST", body: { ids: [...selected] } });
+      App.toast(`已确认 ${r.changed} 道（校验不通过的已跳过）`);
+      selected.clear(); loadBank();
+    } catch (e) { App.toast(e.message, "err"); }
+  });
+  $("#mask").addEventListener("click", closeDrawer);
+  $("#drawer-close").addEventListener("click", closeDrawer);
+  $("#btn-save").addEventListener("click", save);
+  $("#btn-review").addEventListener("click", () => changeStatus("needs_review"));
+  $("#btn-retire").addEventListener("click", () => changeStatus("retired"));
+
+  (async function init() {
+    await loadDocs();
+    fillDocs($("#f-doc").value);
+    await loadBank();
+  })();
+})();
+</script>
+{% endblock %}

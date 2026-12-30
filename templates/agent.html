@@ -1,0 +1,208 @@
+{% extends "base.html" %}
+{% block title %}药培通智能体{% endblock %}
+{% block crumb %}药培通智能体{% endblock %}
+{% block content %}
+<div class="page-head">
+  <div>
+    <h1>药培通智能体</h1>
+    <div class="sub">直接说你要做什么：查条款、看质量、看台账、生成题库、组卷、标记失效题。写操作会先给方案，确认后才执行。</div>
+  </div>
+  <div class="row">
+    <select id="agent-doc" class="input" style="width:300px"></select>
+    <span class="tag ok">本地工具 · 断网可用</span>
+  </div>
+</div>
+
+<div class="agent-shell">
+  <aside class="agent-rail">
+    <button class="btn" id="agent-new" style="width:100%">＋ 新对话</button>
+    <div class="agent-rail-title">我会做</div>
+    <div class="agent-cap"><b>查</b><span>条款、状态、版本差异</span></div>
+    <div class="agent-cap"><b>看</b><span>质量、薄弱条款、重考名单</span></div>
+    <div class="agent-cap"><b>做</b><span>生成题库、组卷、标记失效题</span></div>
+    <div class="agent-rail-title">试试说</div>
+    <div class="chips" id="agent-examples">
+      <button class="chip" data-say="偏差记录保存多久？">偏差记录保存多久？</button>
+      <button class="chip" data-say="当前题库质量怎么样？">当前题库质量怎么样？</button>
+      <button class="chip" data-say="v3.2 到 v3.3 改了什么？">版本改了什么？</button>
+      <button class="chip" data-say="还有谁需要重考？">还有谁需要重考？</button>
+    </div>
+    <div class="agent-rail-title">工作台</div>
+    <div class="agent-rail-links">
+      <a href="{{ prefix }}/dashboard">工作台总览</a>
+      <a href="{{ prefix }}/docs">文件与条款</a>
+      <a href="{{ prefix }}/bank">题库</a>
+      <a href="{{ prefix }}/quality">质量抽检</a>
+      <a href="{{ prefix }}/records">学情台账</a>
+      <a href="{{ prefix }}/qa">知识库问答</a>
+    </div>
+  </aside>
+
+  <section class="agent-main">
+    <div class="agent-thread" id="agent-thread">
+      <div class="agent-welcome" id="agent-welcome">
+        <div class="agent-welcome-mark">药</div>
+        <h2>把 GMP 文件变成能问、能考、能查的培训包</h2>
+        <p>我是本地智能体，不靠外部大模型：回答只从条款原文抽取，写操作先给方案再执行。</p>
+        <div class="agent-welcome-grid">
+          <div><b>问知识</b><span>“清场有效期是多久？”</span></div>
+          <div><b>看质量</b><span>“当前题库质量怎么样？”</span></div>
+          <div><b>做闭环</b><span>“v3.3 改版后哪些题要复核？”</span></div>
+        </div>
+      </div>
+    </div>
+    <form class="agent-composer" id="agent-form">
+      <textarea id="agent-input" rows="2" maxlength="2000" placeholder="例如：偏差记录保存多久？ / 帮我生成 20 道偏差处理题 / v3.2 到 v3.3 改了什么？"></textarea>
+      <div class="agent-composer-foot">
+        <label class="btn btn-plain btn-sm">附件<input id="agent-file" type="file" accept=".docx,.pdf,.txt,.md" hidden></label>
+        <span class="muted">Enter 发送 · Shift + Enter 换行 · 查询免确认，写操作需确认</span>
+        <button class="btn" id="agent-send" type="submit">发送</button>
+      </div>
+    </form>
+  </section>
+</div>
+{% endblock %}
+{% block scripts %}
+<script>
+(function () {
+  const $ = s => document.querySelector(s);
+  let docs = [], messages = [], busy = false;
+  const welcomeHtml = document.getElementById('agent-welcome').outerHTML;
+
+  function roleLabel() {
+    return ({ trainee: "受训人员", trainer: "培训师", admin: "管理员" })[App.currentRole()] || App.currentRole();
+  }
+
+  async function loadDocs() {
+    try {
+      const r = await App.api("/api/docs");
+      docs = r.items || [];
+      const options = ['<option value="0">自动（有题目的最近版本）</option>'].concat(
+        docs.map(d => `<option value="${d.id}">${App.esc(d.title)} · V${App.esc(d.version || "—")}</option>`)
+      );
+      $("#agent-doc").innerHTML = options.join("");
+      const wanted = Number(App.qs("doc_id") || 0);
+      if (wanted) $("#agent-doc").value = String(wanted);
+    } catch (e) { /* 文件为空时仍可对话 */ }
+  }
+
+  function escText(t) {
+    return App.esc(t || "").replace(/\n/g, "<br>");
+  }
+
+  function addUser(text) {
+    messages.push({ role: "user", text });
+    render();
+  }
+
+  function addAgent(data) {
+    messages.push({ role: "agent", data });
+    render();
+  }
+
+  function chips(list) {
+    return (list || []).map(s => `<button class="chip" data-say="${App.esc(s)}">${App.esc(s)}</button>`).join("");
+  }
+
+  function render() {
+    const thread = $("#agent-thread");
+    thread.innerHTML = messages.length ? "" : welcomeHtml;
+    if (!messages.length) return;
+    messages.forEach((m, mi) => {
+      if (m.role === "user") {
+        thread.insertAdjacentHTML("beforeend", `<div class="agent-msg user"><div class="agent-user-bubble">${escText(m.text)}</div><div class="agent-avatar me">你</div></div>`);
+        return;
+      }
+      const d = m.data || {};
+      const rows = d.table && d.table.rows ? d.table.rows.map(r => `<tr>${r.map(c => `<td>${App.esc(c)}</td>`).join("")}</tr>`).join("") : "";
+      const list = d.list && d.list.length ? `<div class="agent-list">${d.list.map(x => `<div>${App.esc(x)}</div>`).join("")}</div>` : "";
+      const sources = d.sources && d.sources.length ? `<details class="agent-sources"><summary>依据 ${d.sources.length} 条</summary>${d.sources.map((s, si) => `<div class="agent-source"><b>[${si + 1}] ${App.esc(s.doc_title)} V${App.esc(s.version)} 第 ${App.esc(s.no)} 条</b><div>${App.esc(s.text)}</div></div>`).join("")}</details>` : "";
+      const paragraphs = d.paragraphs && d.paragraphs.length ? d.paragraphs.map(p => `<div class="agent-para ${App.esc(p.kind)}">${escText(p.text)}${(p.citations || []).map(c => `<span class="agent-citation">[${c}]</span>`).join("")}</div>`).join("") : "";
+      const cards = d.cards && d.cards.length ? `<div class="agent-cards">${d.cards.map(c => `<div class="agent-card"><span>${App.esc(c.label)}</span><strong>${App.esc(c.value)}</strong><small>${App.esc(c.note || "")}</small></div>`).join("")}</div>` : "";
+      const table = d.table ? `<div class="agent-table-wrap"><table class="table"><thead><tr>${d.table.columns.map(c => `<th>${App.esc(c)}</th>`).join("")}</tr></thead><tbody>${rows}</tbody></table></div>` : "";
+      const links = d.links && d.links.length ? `<div class="row" style="margin-top:8px">${d.links.map(l => `<a class="btn btn-sm" href="${App.url(l.href)}">${App.esc(l.label)}</a>`).join("")}</div>` : "";
+      const proposal = d.proposal ? `<div class="agent-proposal">
+          <div class="agent-proposal-head"><span class="tag needs_review">${App.esc(d.proposal.riskLabel || "需确认")}</span>${App.esc(d.proposal.summary)}</div>
+          <div class="muted" style="font-size:12px;margin:6px 0">${App.esc(d.proposal.impact || "")}</div>
+          <div class="row"><button class="btn btn-sm" data-confirm="${d.proposal.id}">确认执行</button><button class="btn btn-plain btn-sm" data-cancel="${d.proposal.id}">取消</button></div>
+        </div>` : "";
+      const trace = d.trace && d.trace.length ? `<div class="agent-trace">${d.trace.map(t => `<span class="tag">${App.esc(t.tool)} · ${App.esc(t.status)}</span>`).join("")}</div>` : "";
+      const numBadge = d.number_check && d.number_check.checked
+        ? (d.number_check.ok ? '<span class="tag ok">数字可回查</span>' : '<span class="tag needs_review">数字待核</span>') : "";
+      const suggestions = d.suggestions && d.suggestions.length ? `<div class="chips" style="margin-top:8px">${chips(d.suggestions)}</div>` : "";
+      thread.insertAdjacentHTML("beforeend", `<div class="agent-msg"><div class="agent-avatar">药</div><div class="agent-answer">
+        <div class="agent-answer-head"><b>药培通智能体</b><span class="muted">${App.esc(roleLabel())} · ${App.esc((d.intent || "answer"))}${d.confidence != null ? " · 置信度 " + Math.round(d.confidence * 100) + "%" : ""}${d.elapsed_ms != null ? " · " + d.elapsed_ms + " ms" : ""}${d.supported === false ? " · 未找到依据" : ""}</span></div>
+        <div class="agent-reply">${numBadge}${paragraphs || escText(d.reply)}</div>${cards}${table}${list}${sources}${proposal}${links}${trace}${suggestions}
+      </div></div>`);
+    });
+    thread.querySelectorAll("[data-say]").forEach(b => b.addEventListener("click", () => send(b.dataset.say)));
+    thread.querySelectorAll("[data-confirm]").forEach(b => b.addEventListener("click", () => confirmProposal(b.dataset.confirm, true)));
+    thread.querySelectorAll("[data-cancel]").forEach(b => b.addEventListener("click", () => confirmProposal(b.dataset.cancel, false)));
+    thread.scrollTop = thread.scrollHeight;
+  }
+
+  async function send(text) {
+    const message = (text || $("#agent-input").value || "").trim();
+    if (!message || busy) return;
+    $("#agent-input").value = "";
+    addUser(message);
+    busy = true;
+    $("#agent-send").disabled = true;
+    const thread = $("#agent-thread");
+    thread.insertAdjacentHTML("beforeend", '<div class="agent-typing" id="agent-typing"><span></span><span></span><span></span><em>正在调用本地工具…</em></div>');
+    thread.scrollTop = thread.scrollHeight;
+    try {
+      const r = await App.api("/api/agent/chat", { method: "POST", body: { message, doc_id: Number($("#agent-doc").value) || null } });
+      addAgent(r);
+    } catch (e) {
+      addAgent({ intent: "error", reply: e.message, trace: [{ tool: "agent.chat", status: "error" }] });
+    } finally {
+      busy = false;
+      $("#agent-send").disabled = false;
+    }
+  }
+
+  async function confirmProposal(id, ok) {
+    if (!ok) {
+      messages.push({ role: "agent", data: { intent: "cancel", reply: "已取消这次写操作。" } });
+      render();
+      return;
+    }
+    busy = true;
+    try {
+      const r = await App.api("/api/agent/execute", { method: "POST", body: { proposal_id: id } });
+      addAgent({ intent: "execute", reply: r.reply, cards: r.cards || [], links: r.links || [], trace: r.trace || [], suggestions: r.ok ? ["去工作台看看"] : [] });
+    } catch (e) {
+      addAgent({ intent: "error", reply: e.message });
+    } finally { busy = false; }
+  }
+
+  async function upload(file) {
+    if (!file || busy) return;
+    addUser("上传文件：" + file.name);
+    busy = true;
+    const fd = new FormData();
+    fd.append("file", file);
+    try {
+      const r = await App.api("/api/agent/upload", { method: "POST", body: fd });
+      addAgent({ intent: "upload", reply: r.message, cards: [{ label: "条款", value: r.clause_count, note: "已入库" }],
+        trace: [{ tool: "docs.ingest", status: "ok", note: "doc_id=" + r.doc_id }], suggestions: ["诊断这份文件", "为它生成题库"] });
+      await loadDocs();
+    } catch (e) {
+      addAgent({ intent: "upload", reply: "上传失败：" + e.message, trace: [{ tool: "docs.ingest", status: "error" }] });
+    } finally { busy = false; }
+  }
+
+  $("#agent-form").addEventListener("submit", e => { e.preventDefault(); send(); });
+  $("#agent-input").addEventListener("keydown", e => {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); }
+  });
+  $("#agent-new").addEventListener("click", () => { messages = []; render(); });
+  $("#agent-file").addEventListener("change", e => { upload(e.target.files[0]); e.target.value = ""; });
+  document.querySelectorAll("#agent-examples [data-say]").forEach(b => b.addEventListener("click", () => send(b.dataset.say)));
+  loadDocs();
+  const preset = App.qs("say");
+  if (preset) setTimeout(() => send(preset), 500);
+})();
+</script>
+{% endblock %}
